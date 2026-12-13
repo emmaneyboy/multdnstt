@@ -107,7 +107,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     )
                 }
                 Text(
-                    "Defaults: Google Public DNS (8.8.8.8, 8.8.4.4). Requests use the VPN tunnel and require UDP gateway support. Reconnect after applying.",
+                    "Defaults: Google Public DNS (8.8.8.8, 8.8.4.4). DNS uses the VPN and requires UDP gateway support. Android Private DNS may also open encrypted DNS over TCP/853. Reconnect after applying.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

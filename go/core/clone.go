@@ -567,6 +567,17 @@ func (c *clone) triggerReconnect() {
 	}
 }
 
+func (c *clone) reconnectOnNetworkChange() bool {
+	c.mu.RLock()
+	reconnect := c.sess != nil && (c.state == StateHealthy || c.state == StateDegraded)
+	c.mu.RUnlock()
+	if !reconnect {
+		return false
+	}
+	c.triggerReconnect()
+	return true
+}
+
 func (c *clone) drainNotify() {
 	select {
 	case <-c.notify:

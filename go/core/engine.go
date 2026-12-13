@@ -358,10 +358,13 @@ func (e *Engine) NotifyNetworkChange() {
 	e.mu.Lock()
 	clones := e.cloneSliceLocked()
 	e.mu.Unlock()
+	nudged := 0
 	for _, c := range clones {
-		c.triggerReconnect()
+		if c.reconnectOnNetworkChange() {
+			nudged++
+		}
 	}
-	e.logs.infof("engine", "network change: nudging %d clone(s) to reconnect", len(clones))
+	e.logs.infof("engine", "network change: nudging %d healthy clone(s) to reconnect", nudged)
 }
 
 // ResetStats zeroes every traffic counter without touching active sessions.

@@ -57,6 +57,10 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
+      - name: Test Go core
+        working-directory: go
+        run: go test ./...
+
       - name: Install Android SDK / NDK
         run: |
           set -euo pipefail

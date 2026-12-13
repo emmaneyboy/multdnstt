@@ -62,8 +62,9 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
   exercises DNS tunnel + SSH + remote forwarding.
 * The first `onAvailable` callback after registering Android's default-network
   listener is only the current-network snapshot. Repeated callbacks for the
-  same `Network` must not trigger clone reconnects; only a different network
-  indicates a transition.
+  same `Network` must not trigger clone reconnects. A different network only
+  nudges reconnects once a clone is healthy; initial connections use their own
+  retry/backoff.
 * Quarantine is per clone. Other clones continue routing new connections.
 * Existing channels on a degraded clone are only closed when that clone's SSH
   transport is recycled.

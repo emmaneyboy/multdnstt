@@ -268,6 +268,10 @@ class MultDnsttVpnService : VpnService() {
                     return
                 }
                 LogRepository.local("info", "vpn", "underlying network changed")
+                if ((EngineHolder.snapshot()?.healthy ?: 0) == 0) {
+                    LogRepository.local("info", "vpn", "network change ignored while clones are connecting")
+                    return
+                }
                 EngineHolder.notifyNetworkChange()
             }
 
