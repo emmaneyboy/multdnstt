@@ -135,6 +135,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mtu = snapshot.settings.mtu.coerceIn(1280, 8500),
             socksPort = snapshot.settings.socksPort.coerceIn(1024, 65535),
             logLevel = snapshot.settings.logLevel,
+            dns1 = snapshot.settings.dns1.trim(),
+            dns2 = snapshot.settings.dns2.trim(),
         )
     }
 

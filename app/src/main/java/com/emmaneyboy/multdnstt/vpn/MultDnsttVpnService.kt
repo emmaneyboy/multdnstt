@@ -41,12 +41,13 @@ class MultDnsttVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_SOCKS_PORT = "socks_port"
         const val EXTRA_LOG_LEVEL = "log_level"
+        const val EXTRA_DNS1 = "dns1"
+        const val EXTRA_DNS2 = "dns2"
 
         const val CHANNEL_ID = "vpn_status"
         private const val NOTIFICATION_ID = 0x4D44
         private const val TUN_ADDRESS = "10.1.10.1"
         private const val TUN_ADDRESS6 = "fd00:2:fd00:1::1"
-        private const val TUN_DNS = "1.1.1.1"
         private const val TUN_PREFIX = 30
         private const val TUN_PREFIX6 = 64
     }
@@ -85,9 +86,11 @@ class MultDnsttVpnService : VpnService() {
                 val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
                 val socksPort = intent.getIntExtra(EXTRA_SOCKS_PORT, 10808)
                 val logLevel = intent.getStringExtra(EXTRA_LOG_LEVEL) ?: "info"
+                val dns1 = intent.getStringExtra(EXTRA_DNS1) ?: "8.8.8.8"
+                val dns2 = intent.getStringExtra(EXTRA_DNS2) ?: "8.8.4.4"
                 stopRequested = false
                 startInForeground("Connecting…", "Bringing up dnstt clones")
-                scope.launch { connect(config, splitMode, packages, mtu, socksPort, logLevel) }
+                scope.launch { connect(config, splitMode, packages, mtu, socksPort, logLevel, dns1, dns2) }
                 return START_NOT_STICKY
             }
 
@@ -106,6 +109,8 @@ class MultDnsttVpnService : VpnService() {
         mtu: Int,
         socksPort: Int,
         logLevel: String,
+        dns1: String,
+        dns2: String,
     ) {
         connectMutex.withLock {
             if (active) return
@@ -125,8 +130,8 @@ class MultDnsttVpnService : VpnService() {
                     .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
                     .addRoute("0.0.0.0", 0)
                     .addRoute("::", 0)
-                    .addDnsServer(TUN_DNS)
-                    .addDnsServer("8.8.8.8")
+                    .addDnsServer(dns1)
+                    .addDnsServer(dns2)
                     .setBlocking(false)
 
                 applySplitTunnel(builder, splitMode, packages)
@@ -250,11 +255,16 @@ class MultDnsttVpnService : VpnService() {
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val initialAvailable = java.util.concurrent.atomic.AtomicBoolean(false)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                LogRepository.local("info", "vpn", "underlying network available")
-                EngineHolder.notifyNetworkChange()
                 runCatching { setUnderlyingNetworks(null) }
+                if (initialAvailable.compareAndSet(false, true)) {
+                    LogRepository.local("info", "vpn", "initial underlying network available")
+                    return
+                }
+                LogRepository.local("info", "vpn", "underlying network changed")
+                EngineHolder.notifyNetworkChange()
             }
 
             override fun onLost(network: Network) {

@@ -275,12 +275,12 @@ Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
 level, pause/resume, clear, copy or export via the share sheet.
 
 ### Settings
-Theme (system/light/dark), strategy, MTU, SOCKS port, keep-alive interval and
-target, UDPGW toggle/port, sticky UDP, dnstt wire compatibility, downstream
-record type, QNAME/label limits, max connections, log level, automatic
-reconnect, battery helpers, export/import, reset traffic, live logs, and
-**Restore default settings** (confirmation dialog; profiles, resolvers, clones
-and merges are preserved).
+Theme (system/light/dark), strategy, MTU, SOCKS port, dnstt keep-alive interval
+and target, VPN DNS1/DNS2, UDPGW toggle/port, sticky UDP, dnstt wire
+compatibility, downstream record type, QNAME/label limits, max connections,
+log level, automatic reconnect, battery helpers, export/import, reset traffic,
+live logs, and **Restore default settings** (confirmation dialog; profiles,
+resolvers, clones and merges are preserved).
 
 ---
 
@@ -347,9 +347,11 @@ and merges are preserved).
 * **TCP streams that are already open** when a clone dies are closed (SSH channels
   cannot be migrated transparently); the app retries and new connections fail
   over. UDP re-pins automatically on the next datagram.
-* **DNS** is sent to public resolvers (`1.1.1.1`, `8.8.8.8`) inside the tunnel,
-  so it requires the UDP gateway to be enabled and healthy. Disabling UDPGW
-  keeps TCP working but breaks system DNS inside the VPN.
+* **System DNS** uses the configurable VPN DNS1/DNS2 addresses (defaults:
+  Google Public DNS `8.8.8.8` and `8.8.4.4`) inside the tunnel, so it requires
+  the UDP gateway to be enabled and healthy. The dnstt transport resolvers are
+  configured separately per clone. Disabling UDPGW keeps TCP working but
+  breaks system DNS inside the VPN.
 * **No clones** → connect shows a validation message; create a profile and spawn
   clones first.
 * **`Failed to find package 'tools'`** → some `android-actions/setup-android`

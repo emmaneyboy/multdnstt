@@ -106,12 +106,12 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     NumberField("SOCKS port", draft.socksPort, { draft = draft.copy(socksPort = it) }, Modifier.weight(1f))
                 }
                 LabeledField(
-                    "Keep-alive interval (seconds)",
+                    "dnstt keep-alive interval (seconds)",
                     draft.keepAliveSeconds.toString(),
                     { text ->
                         draft = draft.copy(keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 5)
                     },
-                    supportingText = "How often each clone opens a probe channel. 10–20 s is a good default.",
+                    supportingText = "Interval for dnstt tunnel keep-alive packets. Clone health probes run every 20 seconds.",
                 )
                 LabeledField(
                     "Keep-alive / forward target",
@@ -119,6 +119,27 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     { draft = draft.copy(keepAliveTarget = it) },
                     placeholder = "1.1.1.1:443",
                     supportingText = "Host:port opened through the tunnel to confirm a clone still forwards traffic.",
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LabeledField(
+                        "VPN DNS1",
+                        draft.dns1,
+                        { draft = draft.copy(dns1 = it) },
+                        placeholder = "8.8.8.8",
+                        modifier = Modifier.weight(1f),
+                    )
+                    LabeledField(
+                        "VPN DNS2",
+                        draft.dns2,
+                        { draft = draft.copy(dns2 = it) },
+                        placeholder = "8.8.4.4",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "System DNS requests use these addresses through the VPN and require UDP gateway support. Applied on the next connection.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider()
                 LabeledSwitch(
@@ -169,6 +190,8 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                                 stickyUdp = draft.stickyUdp,
                                 keepAliveSeconds = draft.keepAliveSeconds,
                                 keepAliveTarget = draft.keepAliveTarget,
+                                dns1 = draft.dns1.trim(),
+                                dns2 = draft.dns2.trim(),
                                 dnsCompat = draft.dnsCompat,
                                 recordType = draft.recordType,
                                 maxQnameLen = draft.maxQnameLen,

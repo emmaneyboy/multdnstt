@@ -60,6 +60,9 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
   timer and counters.
 * Health probes open a direct-tcpip channel to the keep-alive target; this
   exercises DNS tunnel + SSH + remote forwarding.
+* The first `onAvailable` callback after registering Android's default-network
+  listener is only the current-network snapshot; it must not trigger clone
+  reconnects. Later availability callbacks indicate a network transition.
 * Quarantine is per clone. Other clones continue routing new connections.
 * Existing channels on a degraded clone are only closed when that clone's SSH
   transport is recycled.

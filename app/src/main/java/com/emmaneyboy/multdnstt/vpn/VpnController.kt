@@ -35,6 +35,8 @@ data class VpnLaunch(
     val mtu: Int,
     val socksPort: Int,
     val logLevel: String,
+    val dns1: String,
+    val dns2: String,
 )
 
 /**
@@ -57,6 +59,8 @@ object VpnController {
             putExtra(MultDnsttVpnService.EXTRA_MTU, launch.mtu)
             putExtra(MultDnsttVpnService.EXTRA_SOCKS_PORT, launch.socksPort)
             putExtra(MultDnsttVpnService.EXTRA_LOG_LEVEL, launch.logLevel)
+            putExtra(MultDnsttVpnService.EXTRA_DNS1, launch.dns1)
+            putExtra(MultDnsttVpnService.EXTRA_DNS2, launch.dns2)
         }
         ContextCompat.startForegroundService(context, intent)
     }
