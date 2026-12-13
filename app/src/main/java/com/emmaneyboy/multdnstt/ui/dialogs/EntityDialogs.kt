@@ -1,5 +1,6 @@
 package com.emmaneyboy.multdnstt.ui.dialogs
 
+import android.content.Intent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -33,6 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.emmaneyboy.multdnstt.data.model.CloneOverrides
@@ -408,7 +415,7 @@ fun ImportDialog(
     var raw by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Import configuration") },
+        title = { Text("Import profiles") },
         text = {
             Column {
                 OutlinedTextField(
@@ -417,12 +424,13 @@ fun ImportDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 160.dp),
-                    label = { Text("Paste JSON or multdnstt://config/… string") },
+                    label = { Text("Paste profile JSON or multdnstt://profile/… string") },
                     minLines = 6,
                     maxLines = 12,
                 )
                 Text(
-                    "Importing replaces the current profiles, resolvers and clones after validation.",
+                    "Imported profiles are added to the existing ones; nothing is removed. " +
+                        "Legacy full backups are accepted and only their profiles are imported.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
@@ -433,6 +441,74 @@ fun ImportDialog(
             Button(enabled = raw.isNotBlank(), onClick = { onImport(raw) }) { Text("Import") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * Shows a profile-only export (share string + JSON). Used for single-profile
+ * and all-profile exports; clones, resolvers and settings are never included.
+ */
+@Composable
+fun ProfileExportDialog(
+    title: String,
+    json: String,
+    shareString: String,
+    onDismiss: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Only profile details are exported (dnstt domain, public key and SSH credentials). " +
+                        "Clones, resolvers and settings are not included. The payload contains secrets.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("Shareable string", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    shareString,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text("JSON", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    json,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { clipboard.setText(AnnotatedString(json)) }) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy JSON")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareString)
+                }
+                runCatching { context.startActivity(Intent.createChooser(intent, "Share profile")) }
+            }) {
+                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Share")
+            }
+        },
     )
 }
 

@@ -1,20 +1,15 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -22,10 +17,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,10 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.Profile
@@ -56,18 +45,17 @@ import com.emmaneyboy.multdnstt.ui.components.SectionCard
 import com.emmaneyboy.multdnstt.ui.components.SecretRow
 import com.emmaneyboy.multdnstt.ui.dialogs.ImportDialog
 import com.emmaneyboy.multdnstt.ui.dialogs.ProfileDialog
+import com.emmaneyboy.multdnstt.ui.dialogs.ProfileExportDialog
 
 @Composable
-fun ProfilesScreen(vm: MainViewModel, onOpenMerge: () -> Unit) {
+fun ProfilesScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Profile?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var revealing by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showImport by remember { mutableStateOf(false) }
-    var showExport by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
+    var exporting by remember { mutableStateOf<List<Profile>?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -79,13 +67,6 @@ fun ProfilesScreen(vm: MainViewModel, onOpenMerge: () -> Unit) {
             SectionCard(
                 title = "Profiles",
                 subtitle = "Templates for dnstt domain, public key and SSH credentials.",
-                action = {
-                    TextButton(onClick = onOpenMerge) {
-                        Icon(Icons.Filled.CallMerge, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Merge")
-                    }
-                },
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) {
@@ -98,14 +79,19 @@ fun ProfilesScreen(vm: MainViewModel, onOpenMerge: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                         Text("Import")
                     }
-                    OutlinedButton(onClick = { showExport = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        enabled = state.profiles.isNotEmpty(),
+                        onClick = { exporting = state.profiles },
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Export")
                     }
                 }
                 Text(
-                    "Secrets stay on device; exports include them so treat a shared bundle as sensitive.",
+                    "Exports contain profile details only (no clones, resolvers or settings). " +
+                        "Secrets stay on device until you share an export, so treat it as sensitive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -213,6 +199,11 @@ fun ProfilesScreen(vm: MainViewModel, onOpenMerge: () -> Unit) {
                                 Spacer(Modifier.width(4.dp))
                                 Text("Duplicate")
                             }
+                            TextButton(onClick = { exporting = listOf(profile) }) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Export")
+                            }
                             Spacer(Modifier.weight(1f))
                             TextButton(onClick = { deleting = profile }) {
                                 Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -266,64 +257,19 @@ fun ProfilesScreen(vm: MainViewModel, onOpenMerge: () -> Unit) {
         ImportDialog(
             onDismiss = { showImport = false },
             onImport = { raw ->
-                vm.importBackup(raw)
+                vm.importProfiles(raw)
                 showImport = false
             },
         )
     }
-    if (showExport) {
-        val json = remember { vm.exportJson() }
-        val shareString = remember { vm.exportShareString() }
-        AlertDialog(
-            onDismissRequest = { showExport = false },
-            title = { Text("Export configuration") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "Shareable string",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Text(
-                        shareString,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    Text("JSON backup", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        json,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = { clipboard.setText(AnnotatedString(json)) }) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Copy JSON")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareString)
-                    }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(intent, "Share configuration"))
-                    }
-                }) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Share")
-                }
-            },
+    exporting?.let { profiles ->
+        val json = remember(profiles) { vm.exportProfilesJson(profiles) }
+        val shareString = remember(profiles) { vm.exportProfilesShareString(profiles) }
+        ProfileExportDialog(
+            title = if (profiles.size == 1) "Export profile" else "Export ${profiles.size} profiles",
+            json = json,
+            shareString = shareString,
+            onDismiss = { exporting = null },
         )
     }
 }

@@ -1,8 +1,6 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +14,6 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -33,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
@@ -50,6 +46,7 @@ import com.emmaneyboy.multdnstt.ui.components.SectionCard
 import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
 import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.ui.dialogs.ImportDialog
+import com.emmaneyboy.multdnstt.ui.dialogs.ProfileExportDialog
 import com.emmaneyboy.multdnstt.util.BatteryOptimization
 
 @Composable
@@ -57,7 +54,6 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val settings = state.settings
     val context = LocalContext.current
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     var draft by remember(settings) { mutableStateOf(settings) }
     var showRestore by remember { mutableStateOf(false) }
@@ -289,15 +285,19 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
         item {
             SectionCard(title = "Data") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showExport = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        enabled = state.profiles.isNotEmpty(),
+                        onClick = { showExport = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Export")
+                        Text("Export profiles")
                     }
                     OutlinedButton(onClick = { showImport = true }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Import")
+                        Text("Import profiles")
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -326,7 +326,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     Text("Restore default settings")
                 }
                 Text(
-                    "Resets MTU, ports, strategy, keep-alive, split selection and log level. Profiles, resolvers, clones and merges are kept.",
+                    "Resets MTU, ports, strategy, keep-alive, split selection and log level. Profiles, resolvers and clones are kept.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -353,7 +353,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     if (showRestore) {
         ConfirmDialog(
             title = "Restore default settings?",
-            text = "All preferences return to defaults. Profiles, resolvers, clones and merged profiles are preserved.",
+            text = "All preferences return to defaults. Profiles, resolvers and clones are preserved.",
             confirmLabel = "Restore",
             onConfirm = {
                 vm.restoreDefaults()
@@ -366,50 +366,20 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
         ImportDialog(
             onDismiss = { showImport = false },
             onImport = {
-                vm.importBackup(it)
+                vm.importProfiles(it)
                 showImport = false
             },
         )
     }
     if (showExport) {
-        val share = remember { vm.exportShareString() }
-        val json = remember { vm.exportJson() }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showExport = false },
-            title = { Text("Export configuration") },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Shared bundles include secrets. Store them safely.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        share.take(600),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(json)) }) {
-                    Text("Copy JSON")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, share)
-                    }
-                    runCatching { context.startActivity(Intent.createChooser(intent, "Share configuration")) }
-                }) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Share")
-                }
-            },
+        val profiles = state.profiles
+        val share = remember(profiles) { vm.exportProfilesShareString(profiles) }
+        val json = remember(profiles) { vm.exportProfilesJson(profiles) }
+        ProfileExportDialog(
+            title = "Export profiles",
+            json = json,
+            shareString = share,
+            onDismiss = { showExport = false },
         )
     }
 }

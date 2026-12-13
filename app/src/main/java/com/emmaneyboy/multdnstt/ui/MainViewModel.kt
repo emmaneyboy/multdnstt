@@ -8,7 +8,6 @@ import com.emmaneyboy.multdnstt.data.model.AppSettings
 import com.emmaneyboy.multdnstt.data.model.AppState
 import com.emmaneyboy.multdnstt.data.model.CloneOverrides
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
-import com.emmaneyboy.multdnstt.data.model.CompositeProfile
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
 import com.emmaneyboy.multdnstt.data.model.SplitMode
@@ -206,11 +205,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persist { s ->
             val profile = s.profiles.firstOrNull { it.id == profileId } ?: return@persist s
             val existing = s.clones.count { it.profileId == profileId }
+            val picks = distributedResolverPicks(resolverPool(s, profile), count)
             val fresh = (1..count).map { index ->
                 CloneSpec(
                     name = "${profile.name} #${existing + index}",
                     profileId = profileId,
-                    resolverIds = profile.resolverIds,
+                    resolverIds = picks[index - 1],
                 )
             }
             s.copy(
@@ -218,6 +218,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeProfileId = s.activeProfileId ?: profileId,
             )
         }
+    }
+
+    /**
+     * Resolvers a new clone may use: the profile's enabled assignment when it
+     * has one, otherwise every enabled resolver on the device.
+     */
+    private fun resolverPool(state: AppState, profile: Profile?): List<String> {
+        val enabled = state.resolvers.filter { it.enabled }.map { it.id }.toSet()
+        val fromProfile = profile?.resolverIds
+            ?.filter { it in enabled }
+            ?.distinct()
+            .orEmpty()
+        return fromProfile.ifEmpty { enabled.toList() }
+    }
+
+    /**
+     * Assigns one resolver per clone from a shuffled pool, so N clones spread
+     * across the profile's resolver list instead of all inheriting it.
+     */
+    private fun distributedResolverPicks(pool: List<String>, count: Int): List<List<String>> {
+        if (pool.isEmpty()) return List(count) { emptyList() }
+        val shuffled = pool.shuffled()
+        return List(count) { index -> listOf(shuffled[index % shuffled.size]) }
     }
 
     fun addClonesFromActive(count: Int) {
@@ -236,6 +259,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteClone(id: String) {
         persist { s -> s.copy(clones = s.clones.filterNot { it.id == id }) }
+    }
+
+    /** Clears every clone, or only the ones spawned from [profileId]. */
+    fun deleteClonesForProfile(profileId: String?) {
+        persist { s ->
+            s.copy(
+                clones = if (profileId == null) {
+                    emptyList()
+                } else {
+                    s.clones.filterNot { it.profileId == profileId }
+                },
+            )
+        }
+    }
+
+    fun duplicateClone(id: String) {
+        persist { s ->
+            val original = s.clones.firstOrNull { it.id == id } ?: return@persist s
+            val used = s.clones.map { it.name }.toSet()
+            val copy = original.copy(
+                id = newId(),
+                name = uniqueCloneName(original.name, used),
+            )
+            s.copy(clones = s.clones + copy)
+        }
+    }
+
+    private fun uniqueCloneName(base: String, used: Set<String>): String {
+        var candidate = "$base copy"
+        var index = 2
+        while (candidate in used) {
+            candidate = "$base copy $index"
+            index++
+        }
+        return candidate
+    }
+
+    /**
+     * Reassigns a single clone to another random resolver from its profile's
+     * pool (the current one is avoided when an alternative exists).
+     */
+    fun reshuffleCloneResolver(id: String) {
+        val snapshot = repo.state.value
+        val clone = snapshot.clones.firstOrNull { it.id == id } ?: return
+        val profile = snapshot.profiles.firstOrNull { it.id == clone.profileId }
+        val pool = resolverPool(snapshot, profile)
+        if (pool.isEmpty()) {
+            message("No enabled resolvers to assign")
+            return
+        }
+        val current = clone.resolverIds.toSet()
+        val pick = pool.filterNot { it in current }.ifEmpty { pool }.random()
+        val pickName = snapshot.resolvers.firstOrNull { it.id == pick }?.let { resolver ->
+            resolver.name.ifBlank { resolver.address }
+        } ?: pick
+        persist { s ->
+            s.copy(
+                clones = s.clones.map {
+                    if (it.id == id) it.copy(resolverIds = listOf(pick)) else it
+                },
+            )
+        }
+        message("Resolver for “${clone.name}” set to $pickName")
     }
 
     fun setCloneEnabled(id: String, enabled: Boolean) {
@@ -291,63 +377,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun availablePresets(): List<ResolverEntry> {
         val existing = repo.state.value.resolvers.map { it.type + "|" + it.address }.toSet()
         return defaultResolvers().filterNot { (it.type + "|" + it.address) in existing }
-    }
-
-    // ---------------------------------------------------------------------
-    // merged / composite profiles
-    // ---------------------------------------------------------------------
-
-    fun saveComposite(composite: CompositeProfile) {
-        persist { s ->
-            val profileById = s.profiles.associateBy { it.id }
-            val mergedName = composite.name.ifBlank { "Merged" }
-            val previous = s.clones.filter { it.compositeId == composite.id }.associateBy { it.name }
-            val generated = composite.members.flatMap { member ->
-                val profile = profileById[member.profileId]
-                if (profile == null) {
-                    emptyList<CloneSpec>()
-                } else {
-                    (1..member.count.coerceAtLeast(0)).map { index ->
-                        val base = member.namePrefix.ifBlank { profile.name }
-                        val generatedName = "$mergedName · $base #$index"
-                        val existing = previous[generatedName]
-                        CloneSpec(
-                            id = existing?.id ?: newId(),
-                            name = generatedName,
-                            profileId = profile.id,
-                            compositeId = composite.id,
-                            resolverIds = member.resolverIds.ifEmpty {
-                                composite.resolverIds.ifEmpty { profile.resolverIds }
-                            },
-                            enabled = existing?.enabled ?: true,
-                            priority = existing?.priority ?: 10,
-                            weight = existing?.weight ?: 1,
-                            overrides = member.overrides,
-                        )
-                    }
-                }
-            }
-            s.copy(
-                composites = s.composites.filterNot { it.id == composite.id } + composite,
-                clones = s.clones.filterNot { it.compositeId == composite.id } + generated,
-                activeCompositeId = composite.id,
-            )
-        }
-    }
-
-    fun deleteComposite(id: String) {
-        persist { s ->
-            s.copy(
-                composites = s.composites.filterNot { it.id == id },
-                clones = s.clones.filterNot { it.compositeId == id },
-                activeCompositeId = if (s.activeCompositeId == id) null else s.activeCompositeId,
-            )
-        }
-    }
-
-    fun applyComposite(id: String) {
-        val composite = repo.state.value.composites.firstOrNull { it.id == id } ?: return
-        saveComposite(composite)
     }
 
     // ---------------------------------------------------------------------
@@ -448,47 +477,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------------------------------------------------------------------
-    // backup / restore
+    // profile export / import
     // ---------------------------------------------------------------------
 
-    fun exportJson(): String = repo.prettyBackup()
+    fun exportProfilesJson(profiles: List<Profile> = repo.state.value.profiles): String =
+        repo.exportProfilesJson(profiles)
 
-    fun exportShareString(): String = repo.shareString()
+    fun exportProfilesShareString(profiles: List<Profile> = repo.state.value.profiles): String =
+        repo.profileShareString(profiles)
 
-    fun importBackup(raw: String) {
+    /**
+     * Imports profiles from a profile export (or a legacy full backup) and
+     * merges them into the current state: existing profiles are kept as-is and
+     * no clone, resolver or setting is removed.
+     */
+    fun importProfiles(raw: String) {
         viewModelScope.launch {
-            repo.decodeBackup(raw)
-                .onSuccess { imported ->
-                    val sanitized = imported.copy(
-                        resolvers = imported.resolvers.ifEmpty { defaultResolvers() },
-                        settings = imported.settings.copy(
-                            splitMode = imported.settings.splitMode
-                                .takeIf { it in setOf("all", "bypass", "only") } ?: "all",
-                        ),
-                    )
-                    val profileIds = sanitized.profiles.map { it.id }.toSet()
-                    if (profileIds.size != sanitized.profiles.size) {
-                        message("Import failed: duplicate profile ids")
+            repo.decodeProfiles(raw)
+                .onSuccess { payload ->
+                    if (payload.profiles.isEmpty()) {
+                        message("Import failed: the payload contains no profiles")
                         return@onSuccess
                     }
-                    if (sanitized.clones.map { it.id }.toSet().size != sanitized.clones.size) {
-                        message("Import failed: duplicate clone ids")
-                        return@onSuccess
+                    var imported = 0
+                    repo.mutate { s ->
+                        val usedResolverIds = s.resolvers.map { it.id }.toMutableSet()
+                        val resolverIdMap = mutableMapOf<String, String>()
+                        val resolvers = s.resolvers.toMutableList()
+                        payload.resolvers.forEach { incoming ->
+                            val existing = resolvers.firstOrNull {
+                                it.type == incoming.type && it.address == incoming.address
+                            }
+                            if (existing != null) {
+                                resolverIdMap[incoming.id] = existing.id
+                            } else {
+                                val freshId = if (incoming.id in usedResolverIds) newId() else incoming.id
+                                val copy = incoming.copy(id = freshId)
+                                resolvers += copy
+                                usedResolverIds += freshId
+                                resolverIdMap[incoming.id] = freshId
+                            }
+                        }
+
+                        val usedProfileIds = s.profiles.map { it.id }.toMutableSet()
+                        val usedNames = s.profiles.map { it.name }.toMutableSet()
+                        val incomingProfiles = payload.profiles.map { profile ->
+                            val mappedResolvers = profile.resolverIds
+                                .mapNotNull { resolverIdMap[it] ?: it.takeIf { id -> id in usedResolverIds } }
+                                .distinct()
+                            val freshId = if (profile.id in usedProfileIds) newId() else profile.id
+                            usedProfileIds += freshId
+                            val baseName = profile.name.ifBlank {
+                                profile.domain.ifBlank { "Imported profile" }
+                            }
+                            var name = baseName
+                            var suffix = 2
+                            while (name in usedNames) {
+                                name = "$baseName ($suffix)"
+                                suffix++
+                            }
+                            usedNames += name
+                            profile.copy(id = freshId, name = name, resolverIds = mappedResolvers)
+                        }
+                        imported = incomingProfiles.size
+                        s.copy(
+                            profiles = s.profiles + incomingProfiles,
+                            resolvers = resolvers,
+                            activeProfileId = s.activeProfileId ?: incomingProfiles.firstOrNull()?.id,
+                        )
                     }
-                    if (sanitized.resolvers.map { it.id }.toSet().size != sanitized.resolvers.size) {
-                        message("Import failed: duplicate resolver ids")
-                        return@onSuccess
-                    }
-                    val orphan = sanitized.clones.firstOrNull { it.profileId !in profileIds }
-                    if (orphan != null) {
-                        message("Import failed: clone “${orphan.name}” references a missing profile")
-                        return@onSuccess
-                    }
-                    repo.replaceState(sanitized)
                     reconcileNow()
-                    message(
-                        "Imported ${sanitized.profiles.size} profile(s) and ${sanitized.clones.size} clone(s)",
-                    )
+                    message("Imported $imported profile(s); existing profiles were kept")
                 }
                 .onFailure { message("Import failed: ${it.message}") }
         }

@@ -33,10 +33,11 @@ Package: `com.emmaneyboy.multdnstt` · App name: `multdnstt`
   fingerprint. Unchanged clones are untouched, changed clones are rebound,
   added clones start independently, deleted clones only tear down their own
   resources.
-* Full clone/profile/resolver CRUD, merged/composite profiles with per-source
-  clone counts, split tunneling, selectable load-balancing strategies, live
-  traffic stats with reset, ping diagnostics, live logs, battery helpers and
-  Material 3 light/dark themes.
+* Full clone/profile/resolver CRUD, profile-only export/import, bulk and
+  per-profile clone clearing, random per-clone resolver assignment, split
+  tunneling, selectable load-balancing strategies, live traffic stats with
+  reset, ping diagnostics, live logs, battery helpers and Material 3
+  light/dark themes.
 
 ---
 
@@ -220,28 +221,37 @@ connections, UDPGW pin, per-clone preview and battery status.
 Create/edit/duplicate/delete profiles. A profile stores the dnstt domain, the
 server public key, SSH host/port/user/password or private key, optional
 keep-alive target, default resolvers and notes. Secrets are masked with a
-reveal toggle. Select an active profile, spawn `+1 / +3 / +5` clones, or merge
-profiles.
+reveal toggle. Select an active profile or spawn `+1 / +3 / +5` clones. Each
+profile can be exported on its own; “Export” in the header exports every profile.
+
+**Profile export/import** — exports contain profile details only (dnstt domain,
+public key and SSH credentials). Clones, resolvers and settings are never
+included. A single profile can be shared from its card, and importing adds the
+profiles to the existing set: no existing profile, clone or resolver is removed.
+Legacy `multdnstt://config/…` bundles are still accepted, but only their
+profiles are imported.
 
 ### Clones
 Every clone has independent state: `Healthy`, `Degraded`, `Connecting`,
 `Reconnecting`, `Quarantined`, `Disabled`, `Stopped`. Actions: enable/disable,
 edit (name, parent profile, priority, weight, resolver assignment, per-clone
-overrides), delete, ping. Quick `+1/+3/+5` spawns from the active profile.
+overrides), duplicate, delete, shuffle resolver, ping. Quick `+1/+3/+5` spawns
+from the active profile. **Clear / delete clones** removes all clones at once or
+only the clones from a selected profile, without touching profiles, resolvers or
+settings.
 
-### Profiles & Merge
-Pick two or more profiles, set the exact clone count per source, optionally add
-per-source overrides (domain, public key, SSH host/port/user/password/key,
-keep-alive target) and a merge-wide resolver override. Applying a merge
-regenerates only the clones belonging to that composite; other clones and
-manual clones remain running.
+When a profile has several resolvers, each newly spawned clone is assigned one
+of them at random (the pool is shuffled, so N clones spread across the list).
+**Shuffle resolver** on a clone assigns another random resolver from the same
+pool when the current one is not wanted.
 
 ### Resolvers
 Reusable resolver list with UDP, DoT and DoH entries. Presets (Cloudflare,
 Google, Quad9, AdGuard) can be added in one tap. Enable/disable, edit or delete
-entries; deletions are removed from profile/clone assignments. A clone can use
-any number of resolvers; the engine rotates through them on reconnect and pings
-each one in diagnostics.
+entries; deletions are removed from profile/clone assignments. A clone normally
+holds one randomly assigned resolver from its profile's list; a manual edit can
+assign more, and the engine rotates through them on reconnect and pings each one
+in diagnostics.
 
 ### Split tunneling
 Three modes: **All apps**, **Bypass selected apps**, **Only selected apps**.
@@ -279,8 +289,8 @@ Theme (system/light/dark), strategy, MTU, SOCKS port, dnstt keep-alive interval
 and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6 routing (default off),
 UDPGW toggle/port, sticky UDP, dnstt wire compatibility, downstream record type,
 QNAME/label limits, max connections, log level, automatic reconnect, battery
-helpers, export/import, reset traffic, live logs, and **Restore default settings**
-(confirmation dialog; profiles, resolvers, clones and merges are preserved).
+helpers, profile export/import, reset traffic, live logs, and **Restore default
+settings** (confirmation dialog; profiles, resolvers and clones are preserved).
 
 ---
 
@@ -317,7 +327,7 @@ helpers, export/import, reset traffic, live logs, and **Restore default settings
 * The SOCKS balancer binds loopback only (`127.0.0.1:10808`), as does the UDPGW
   bridge (`127.0.0.1:7300`). No LAN exposure.
 * Secrets are persisted in app-private DataStore storage. They are masked in the
-  UI, but exported backups/share strings **include secrets** — handle them as
+  UI, but exported profiles/share strings **include secrets** — handle them as
   sensitive.
 * SSH host keys are accepted without pinning (`InsecureIgnoreHostKey`) because
   the tunnel is already authenticated by the dnstt Noise public key. If you need
@@ -429,3 +439,9 @@ file (when needed for diagnostics) is produced at
 9. Test split tunneling in both bypass and only modes.
 10. Toggle UDP-heavy traffic (e.g. a game/voice app) and watch the UDPGW pin and
     failover counters.
+11. Duplicate a clone and use **Shuffle resolver**; confirm only non-current
+    resolvers are picked when alternatives exist.
+12. Export one profile, re-import the string, and confirm the profile is added
+    while the existing profiles are untouched.
+13. Use **Clear / delete clones** with “All clones” and with a single profile
+    filter; profiles, resolvers and settings must remain.

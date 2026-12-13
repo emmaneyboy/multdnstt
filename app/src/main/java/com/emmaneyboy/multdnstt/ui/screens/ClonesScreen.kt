@@ -13,11 +13,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
+import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.engine.CloneSnapshot
 import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
 import com.emmaneyboy.multdnstt.ui.MainViewModel
@@ -59,6 +66,7 @@ fun ClonesScreen(vm: MainViewModel) {
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<CloneSpec?>(null) }
     var deleting by remember { mutableStateOf<CloneSpec?>(null) }
+    var clearing by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -96,6 +104,17 @@ fun ClonesScreen(vm: MainViewModel) {
                         Text("Ping all")
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = state.clones.isNotEmpty(),
+                        onClick = { clearing = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear / delete clones")
+                    }
+                }
             }
         }
 
@@ -124,11 +143,25 @@ fun ClonesScreen(vm: MainViewModel) {
                     onToggle = { vm.setCloneEnabled(spec.id, it) },
                     onEdit = { editing = spec },
                     onDelete = { deleting = spec },
+                    onDuplicate = { vm.duplicateClone(spec.id) },
+                    onShuffleResolver = { vm.reshuffleCloneResolver(spec.id) },
                 )
             }
         }
 
         item { Spacer(Modifier.size(20.dp)) }
+    }
+
+    if (clearing) {
+        ClearClonesDialog(
+            clones = state.clones,
+            profiles = state.profiles,
+            onDismiss = { clearing = false },
+            onConfirm = { profileId ->
+                vm.deleteClonesForProfile(profileId)
+                clearing = false
+            },
+        )
     }
 
     if (showAdd) {
@@ -175,6 +208,8 @@ private fun CloneCard(
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onDuplicate: () -> Unit,
+    onShuffleResolver: () -> Unit,
 ) {
     val state = snapshot?.state ?: if (spec.enabled) "stopped" else "disabled"
     Card(
@@ -245,10 +280,22 @@ private fun CloneCard(
                     Spacer(Modifier.width(4.dp))
                     Text("Edit")
                 }
+                TextButton(onClick = onDuplicate) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Duplicate")
+                }
                 TextButton(onClick = onDelete) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Delete")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onShuffleResolver) {
+                    Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Shuffle resolver")
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -259,4 +306,62 @@ private fun CloneCard(
             }
         }
     }
+}
+
+/** Confirms clearing every clone, or only the clones of one profile. */
+@Composable
+private fun ClearClonesDialog(
+    clones: List<CloneSpec>,
+    profiles: List<Profile>,
+    onDismiss: () -> Unit,
+    onConfirm: (profileId: String?) -> Unit,
+) {
+    var filter by remember { mutableStateOf<String?>(null) }
+    val countsByProfile = clones.groupingBy { it.profileId }.eachCount()
+    val affected = clones.count { filter == null || it.profileId == filter }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete clones") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Choose which clones to remove. Active sessions of removed clones are torn down; " +
+                        "profiles, resolvers and settings are kept.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilterChip(
+                    selected = filter == null,
+                    onClick = { filter = null },
+                    label = { Text("All clones (${clones.size})") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                profiles.forEach { profile ->
+                    val count = countsByProfile[profile.id] ?: 0
+                    if (count > 0) {
+                        FilterChip(
+                            selected = filter == profile.id,
+                            onClick = { filter = profile.id },
+                            label = { Text("${profile.name} ($count)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Text(
+                    "$affected clone(s) will be removed.",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = affected > 0,
+                onClick = { onConfirm(filter) },
+            ) { Text("Delete") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

@@ -340,12 +340,12 @@ fun DashboardScreen(
                     TextButton(onClick = {
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, vm.exportShareString())
+                            putExtra(Intent.EXTRA_TEXT, vm.exportProfilesShareString())
                         }
                         runCatching {
-                            context.startActivity(Intent.createChooser(share, "Share profile bundle"))
+                            context.startActivity(Intent.createChooser(share, "Share profiles"))
                         }
-                    }) { Text("Share config") }
+                    }) { Text("Share profiles") }
                 }
             }
         }

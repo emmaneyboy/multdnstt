@@ -38,7 +38,6 @@ import com.emmaneyboy.multdnstt.ui.screens.ClonesScreen
 import com.emmaneyboy.multdnstt.ui.screens.DashboardScreen
 import com.emmaneyboy.multdnstt.ui.screens.DiagnosticsScreen
 import com.emmaneyboy.multdnstt.ui.screens.LogsScreen
-import com.emmaneyboy.multdnstt.ui.screens.MergeScreen
 import com.emmaneyboy.multdnstt.ui.screens.MoreScreen
 import com.emmaneyboy.multdnstt.ui.screens.ProfilesScreen
 import com.emmaneyboy.multdnstt.ui.screens.ResolversScreen
@@ -132,10 +131,9 @@ fun AppRoot(vm: MainViewModel, onToggleVpn: () -> Unit) {
                 DashboardScreen(vm = vm, onNavigate = navigate, onToggleVpn = onToggleVpn)
             }
             composable(Routes.CLONES) { ClonesScreen(vm) }
-            composable(Routes.PROFILES) { ProfilesScreen(vm, onOpenMerge = { navigate(Routes.MERGE) }) }
+            composable(Routes.PROFILES) { ProfilesScreen(vm) }
             composable(Routes.RESOLVERS) { ResolversScreen(vm) }
             composable(Routes.MORE) { MoreScreen(onNavigate = navigate) }
-            composable(Routes.MERGE) { MergeScreen(vm) }
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
             composable(Routes.SETTINGS) { SettingsScreen(vm, onOpenLogs = { navigate(Routes.LOGS) }) }
