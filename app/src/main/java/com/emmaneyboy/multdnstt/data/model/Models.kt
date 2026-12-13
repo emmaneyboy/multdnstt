@@ -91,11 +91,8 @@ data class AppSettings(
     val keepAliveTarget: String = "1.1.1.1:443",
     val dns1: String = "8.8.8.8",
     val dns2: String = "8.8.4.4",
-    /** dnstt wire compatibility (original dnstt protocol). */
-    val dnsCompat: Boolean = true,
-    val recordType: String = "txt",
-    val maxQnameLen: Int = 0,
-    val maxNumLabels: Int = 0,
+    /** dnstt TLS camouflage for DoH/DoT: "default" (uTLS) or "none" (Go TLS). */
+    val utls: String = "default",
     val logLevel: String = "info",
     val maxConns: Int = 512,
     val autoReconnect: Boolean = true,

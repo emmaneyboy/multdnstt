@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	dnstt "github.com/net2share/vaydns/client"
+	dnsttclient "github.com/emmaneyboy/multdnstt/core/dnsttclient"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -31,7 +31,7 @@ const (
 const (
 	quarantineAfter    = 5
 	quarantineDuration = 60 * time.Second
-	healthInterval     = 20 * time.Second
+	minProbeInterval   = 10 * time.Second
 	dialTimeout        = 20 * time.Second
 )
 
@@ -42,7 +42,7 @@ var (
 
 type cloneSession struct {
 	ssh      *ssh.Client
-	tunnel   *dnstt.Tunnel
+	tunnel   *dnsttclient.Tunnel
 	stream   net.Conn
 	resolver string
 }
@@ -215,7 +215,11 @@ func (c *clone) supervise() {
 }
 
 func (c *clone) runHealthy() {
-	ticker := time.NewTicker(healthInterval)
+	interval := time.Duration(c.engine.config().KeepAliveSeconds) * time.Second
+	if interval < minProbeInterval {
+		interval = minProbeInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	probeFailures := 0
 
@@ -265,112 +269,40 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		return nil, errors.New("no enabled resolvers assigned to this clone")
 	}
 
-	r, err := dnstt.NewResolver(dnstt.ResolverType(resolver.Type), resolver.Address)
+	logf := func(level, format string, args ...any) {
+		c.logf(level, "dnstt: "+format, args...)
+	}
+	tunnel, err := dnsttclient.Dial(ctx, dnsttclient.Options{
+		Domain:       c.cfg.Domain,
+		PublicKey:    c.cfg.PublicKey,
+		ResolverType: resolver.Type,
+		ResolverAddr: resolver.Address,
+		UTLS:         cfg.UTLS,
+		Control:      c.engine.control,
+		// The app package is excluded from the VPN, so host-name resolution
+		// may use the Android system resolver. The resolver sockets and the
+		// DoH/DoT TCP sockets are still protected by Control.
+		Resolver: nil,
+		Logf:     logf,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("resolver %q: %w", resolver.Name, err)
-	}
-	r.DialerControl = c.engine.control
-	r.UDPWorkers = 4
-	r.UDPTimeout = 1500 * time.Millisecond
-	r.UDPSharedSocket = true
-	r.UDPAcceptErrors = false
-
-	ts, err := dnstt.NewTunnelServer(c.cfg.Domain, c.cfg.PublicKey)
-	if err != nil {
-		return nil, fmt.Errorf("dnstt server: %w", err)
-	}
-	ts.DnsttCompat = cfg.DNSTTCompat
-	if cfg.RecordType != "" {
-		ts.RecordType = cfg.RecordType
-	}
-	if cfg.MaxQnameLen > 0 {
-		ts.MaxQnameLen = cfg.MaxQnameLen
-	}
-	if cfg.MaxNumLabels > 0 {
-		ts.MaxNumLabels = cfg.MaxNumLabels
+		return nil, fmt.Errorf("dnstt %s via %q: %w", resolver.Type, resolver.Name, err)
 	}
 
-	t, err := dnstt.NewTunnel(r, ts)
+	stream, err := tunnel.OpenStream()
 	if err != nil {
-		return nil, fmt.Errorf("create tunnel: %w", err)
-	}
-	t.HandshakeTimeout = 25 * time.Second
-	t.OpenStreamTimeout = 20 * time.Second
-	t.KeepAlive = time.Duration(cfg.KeepAliveSeconds) * time.Second
-	if t.KeepAlive < 5*time.Second {
-		t.KeepAlive = 5 * time.Second
-	}
-	if cfg.DNSTTCompat {
-		t.IdleTimeout = 2 * time.Minute
-	} else {
-		t.IdleTimeout = 90 * time.Second
-	}
-	t.PacketQueueSize = 512
-
-	stream, err := c.setupTunnel(ctx, t, ts)
-	if err != nil {
-		_ = t.Close()
-		return nil, err
+		_ = tunnel.Close()
+		return nil, fmt.Errorf("open dnstt stream: %w", err)
 	}
 
 	sshClient, err := c.handshakeSSH(ctx, stream)
 	if err != nil {
 		_ = stream.Close()
-		_ = t.Close()
+		_ = tunnel.Close()
 		return nil, fmt.Errorf("ssh handshake: %w", err)
 	}
 
-	return &cloneSession{ssh: sshClient, tunnel: t, stream: stream, resolver: resolver.Address}, nil
-}
-
-func (c *clone) setupTunnel(ctx context.Context, t *dnstt.Tunnel, ts dnstt.TunnelServer) (net.Conn, error) {
-	steps := []struct {
-		name string
-		fn   func() error
-	}{
-		{"resolver connection", t.InitiateResolverConnection},
-		{"dns packet conn", func() error { return t.InitiateDNSPacketConn(ts.Addr) }},
-		{"kcp", func() error { return t.InitiateKCPConn(ts.MTU) }},
-		{"noise handshake", t.InitiateNoiseChannel},
-		{"smux session", t.InitiateSmuxSession},
-	}
-	deadline := time.Now().Add(90 * time.Second)
-	for _, step := range steps {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, errors.New("tunnel setup deadline exceeded")
-		}
-		done := make(chan error, 1)
-		go func(fn func() error) { done <- fn() }(step.fn)
-		select {
-		case err := <-done:
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", step.name, err)
-			}
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(remaining):
-			return nil, fmt.Errorf("%s timed out", step.name)
-		}
-	}
-
-	streamCh := make(chan dialResult, 1)
-	go func() {
-		conn, err := t.OpenStream()
-		streamCh <- dialResult{conn: conn, err: err}
-	}()
-	select {
-	case r := <-streamCh:
-		if r.err != nil {
-			return nil, fmt.Errorf("open stream: %w", r.err)
-		}
-		return r.conn, nil
-	case <-ctx.Done():
-		_ = t.Close()
-		return nil, ctx.Err()
-	case <-time.After(30 * time.Second):
-		return nil, errors.New("open stream timed out")
-	}
+	return &cloneSession{ssh: sshClient, tunnel: tunnel, stream: stream, resolver: resolver.Address}, nil
 }
 
 func (c *clone) handshakeSSH(ctx context.Context, stream net.Conn) (*ssh.Client, error) {

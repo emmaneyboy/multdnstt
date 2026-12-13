@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Load balancing strategies understood by the engine.
@@ -61,10 +60,7 @@ type Config struct {
 	MappedDns         bool          `json:"mappedDns"`
 	KeepAliveSeconds  int           `json:"keepAliveSeconds"`
 	KeepAliveTarget   string        `json:"keepAliveTarget"`
-	DNSTTCompat       bool          `json:"dnsCompat"`
-	RecordType        string        `json:"recordType"`
-	MaxQnameLen       int           `json:"maxQnameLen"`
-	MaxNumLabels      int           `json:"maxNumLabels"`
+	UTLS              string        `json:"utls"` // default | none | uTLS distribution
 	MaxConns          int           `json:"maxConns"`
 	ConnectTimeoutSec int           `json:"connectTimeoutSec"`
 	AutoReconnect     bool          `json:"autoReconnect"`
@@ -85,14 +81,14 @@ func (c *Config) applyDefaults() {
 	if c.UdpGwRemote == "" {
 		c.UdpGwRemote = "127.0.0.1:7300"
 	}
-	if c.KeepAliveSeconds < 5 {
+	if c.KeepAliveSeconds < 10 {
 		c.KeepAliveSeconds = 10
 	}
 	if c.KeepAliveTarget == "" || !strings.Contains(c.KeepAliveTarget, ":") {
 		c.KeepAliveTarget = "1.1.1.1:443"
 	}
-	if c.RecordType == "" {
-		c.RecordType = "txt"
+	if strings.TrimSpace(c.UTLS) == "" {
+		c.UTLS = "default"
 	}
 	if c.MaxConns <= 0 {
 		c.MaxConns = 512
@@ -263,11 +259,4 @@ func (c CloneConfig) resolverFor(attempt uint64) *ResolverConfig {
 	}
 	r := c.Resolvers[int(attempt%uint64(len(c.Resolvers)))]
 	return &r
-}
-
-func timeoutFrom(sec int) time.Duration {
-	if sec <= 0 {
-		sec = 20
-	}
-	return time.Duration(sec) * time.Second
 }

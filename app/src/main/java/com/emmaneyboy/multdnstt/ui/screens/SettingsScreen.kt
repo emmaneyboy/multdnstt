@@ -143,12 +143,12 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     NumberField("SOCKS port", draft.socksPort, { draft = draft.copy(socksPort = it) }, Modifier.weight(1f))
                 }
                 LabeledField(
-                    "dnstt keep-alive interval (seconds)",
+                    "Health probe interval (seconds)",
                     draft.keepAliveSeconds.toString(),
                     { text ->
-                        draft = draft.copy(keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 5)
+                        draft = draft.copy(keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 10)
                     },
-                    supportingText = "Interval for dnstt tunnel keep-alive packets. Clone health probes run every 20 seconds.",
+                    supportingText = "Each clone opens a direct-tcpip probe to the target at this interval. Minimum 10 seconds.",
                 )
                 LabeledField(
                     "Keep-alive / forward target",
@@ -188,22 +188,18 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     onCheckedChange = { draft = draft.copy(ipv6Enabled = it) },
                 )
                 HorizontalDivider()
-                LabeledSwitch(
-                    title = "dnstt wire compatibility",
-                    subtitle = "Use the original dnstt protocol (recommended for standard servers)",
-                    checked = draft.dnsCompat,
-                    onCheckedChange = { draft = draft.copy(dnsCompat = it) },
+                Text("TLS fingerprint (DoH/DoT)", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = listOf("default" to "uTLS (camouflaged)", "none" to "Standard Go TLS"),
+                    selected = draft.utls,
+                    onSelect = { value -> draft = draft.copy(utls = value) },
                 )
-                LabeledField(
-                    "Downstream record type",
-                    draft.recordType,
-                    { draft = draft.copy(recordType = it) },
-                    supportingText = "txt, cname, a, aaaa, mx, ns, srv (server dependent)",
+                Text(
+                    "uTLS randomizes the TLS ClientHello for DoH and DoT resolvers. " +
+                        "Use standard Go TLS only for debugging or when a resolver rejects the uTLS fingerprints.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumberField("Max QNAME", draft.maxQnameLen, { draft = draft.copy(maxQnameLen = it) }, Modifier.weight(1f))
-                    NumberField("Max labels", draft.maxNumLabels, { draft = draft.copy(maxNumLabels = it) }, Modifier.weight(1f))
-                }
                 NumberField("Max concurrent connections", draft.maxConns, { draft = draft.copy(maxConns = it) })
                 Text("Log level", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
@@ -224,10 +220,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                                 ipv6Enabled = draft.ipv6Enabled,
                                 keepAliveSeconds = draft.keepAliveSeconds,
                                 keepAliveTarget = draft.keepAliveTarget,
-                                dnsCompat = draft.dnsCompat,
-                                recordType = draft.recordType,
-                                maxQnameLen = draft.maxQnameLen,
-                                maxNumLabels = draft.maxNumLabels,
+                                utls = draft.utls,
                                 maxConns = draft.maxConns,
                                 autoReconnect = draft.autoReconnect,
                             )
@@ -236,7 +229,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
                 }
                 Text(
-                    "MTU and SOCKS port changes apply on the next connection; clone and strategy edits reconcile live.",
+                    "MTU, SOCKS port, TLS camouflage and probe interval changes apply on the next connection; clone and strategy edits reconcile live.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -12,6 +12,10 @@ Package: `com.emmaneyboy.multdnstt` · App name: `multdnstt`
 > the hev-socks5-tunnel natives, compile the APK and (for tags) sign and publish
 > the release using GitHub Secrets. Do not run Gradle, `gomobile`, `ndk-build`,
 > Go or `keytool` locally.
+>
+> The Go core now uses the **original dnstt** (bamsoftware) protocol. See
+> [docs/MIGRATION_DNSTT.md](docs/MIGRATION_DNSTT.md) for the migration record
+> and the vendored upstream layout.
 
 ---
 
@@ -75,6 +79,8 @@ udpgw frame over SSH `direct-tcpip 127.0.0.1:7300` → internet.
 
 All Go sockets (resolver UDP sockets, DoT/DoH TLS sockets, diagnostics) are
 protected through `VpnService.protect(fd)` so they never re-enter the tunnel.
+The app package itself is excluded from the VPN, so resolver host-name lookups
+also stay outside the TUN.
 
 ---
 
@@ -101,11 +107,14 @@ app/
     res/                    # theme, notification icon, launcher icon
 go/
   go.mod
+  upstream/dnstt/           # vendored original dnstt 20260501 (dns/noise/turbotunnel)
   core/
     doc.go, engine.go, config.go, clone.go, socks.go, udpgw.go,
     ping.go, logs.go, stats.go
+    dnsttclient/            # adapted upstream dnstt-client transport (Dial/OpenStream)
 docs/
   ARCHITECTURE.md
+  MIGRATION_DNSTT.md
   SIGNING.md
 ```
 
@@ -273,10 +282,10 @@ resort. TCP setup retries up to three distinct clones before reporting failure.
 UDP is pinned and re-pinned independently.
 
 ### Keep-alive
-Configurable interval (seconds) and forward target (`host:port`). Each clone
-opens an SSH direct-tcpip channel to the target as its health probe, which
-proves the DNS tunnel, SSH session and remote forwarding all work. A probe that
-fails twice in a row recycles only that clone's transport.
+Configurable health-probe interval (seconds, minimum 10) and forward target
+(`host:port`). Each clone opens an SSH direct-tcpip channel to the target as its
+health probe, which proves the DNS tunnel, SSH session and remote forwarding all
+work. A probe that fails twice in a row recycles only that clone's transport.
 
 ### Diagnostics
 Measures overall reachability and per-clone/per-resolver RTT without restarting
@@ -288,10 +297,10 @@ Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
 level, pause/resume, clear, copy or export via the share sheet.
 
 ### Settings
-Theme (system/light/dark), strategy, MTU, SOCKS port, dnstt keep-alive interval
+Theme (system/light/dark), strategy, MTU, SOCKS port, health probe interval
 and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6 routing (default off),
-UDPGW toggle/port, sticky UDP, dnstt wire compatibility, downstream record type,
-QNAME/label limits, max connections, log level, automatic reconnect, battery
+UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage (uTLS or standard Go TLS),
+max connections, log level, automatic reconnect, battery
 helpers, profile export/import, reset traffic, live logs, and **Restore default
 settings** (confirmation dialog; profiles, resolvers and clones are preserved).
 
@@ -299,10 +308,13 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
 
 ## 8. Go core notes
 
-* **dnstt** sessions use `github.com/net2share/vaydns/client` in
-  `DnsttCompat` mode (original dnstt wire format) with per-clone resolvers,
-  KCP/smux/Noise, and `OpenStream()` as the SSH transport. `recordType`,
-  QNAME and label limits are configurable.
+* **dnstt** is the original bamsoftware implementation, vendored from release
+  `20260501` under `go/upstream/dnstt` and adapted into `go/core/dnsttclient`.
+  Each clone selects one of its configured resolvers (UDP, DoT or DoH) and
+  builds a fresh KCP/smux/Noise session with a new ClientID. Queries are TXT
+  records, the MTU is derived from the tunnel domain, and `OpenStream()` is the
+  SSH transport. DoH/DoT use the upstream uTLS fingerprint distribution by
+  default; Settings can switch to standard Go TLS for debugging.
 * **SSH** uses `golang.org/x/crypto/ssh` with password and/or private-key auth.
   Channels are opened per SOCKS connection; a single SSH transport is shared by
   all channels of that clone, and a dead transport is recycled without touching
@@ -350,7 +362,7 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
 | Go | stable at build time (module `go 1.24`) |
 | gomobile | `golang.org/x/mobile` latest at build time |
 | hev-socks5-tunnel | 2.21.0 |
-| dnstt client library | `github.com/net2share/vaydns` v0.2.8 (dnstt-compatible) |
+| dnstt client | Original bamsoftware dnstt `20260501` (vendored, KCP/smux/Noise) |
 
 ---
 
@@ -363,6 +375,12 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
   resolves app hostnames, so it must have a working system resolver; run
   `udpgw` with `--max-clients` at least equal to your clone count (badvpn
   defaults to 3) if you use several clones or non-sticky UDP.
+* **Tunnel stays in Connecting / payload too small** → confirm the server runs
+  the original dnstt (not a vaydns-only mode), the public key is the server's
+  64-hex Noise key, and the tunnel domain is short enough to leave at least
+  80 bytes of payload. The clone log reports the effective MTU. For DoH/DoT,
+  try **Standard Go TLS** in Settings if a resolver rejects the uTLS
+  ClientHello.
 * **TCP streams that are already open** when a clone dies are closed (SSH channels
   cannot be migrated transparently); the app retries and new connections fail
   over. UDP re-pins automatically on the next datagram.

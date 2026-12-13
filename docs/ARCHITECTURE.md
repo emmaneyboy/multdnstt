@@ -13,6 +13,16 @@
 | VpnService | TUN fd, split tunneling, foreground notification, network callbacks |
 | hev-socks5-tunnel | Low-overhead TUN ↔ SOCKS5 bridging (native) |
 
+## dnstt transport
+
+The Go core speaks the original bamsoftware dnstt protocol. `go/upstream/dnstt`
+is a vendored copy of release `20260501` (`dns`, `noise`, `turbotunnel`) and
+`go/core/dnsttclient` adapts the upstream `dnstt-client` main package into a
+library. Each clone calls `Dial` with its chosen resolver; the returned
+`Tunnel.OpenStream()` becomes the SSH transport. The wire format, TXT
+encoding, padding and polling are upstream behaviour; only lifecycle, logging
+and socket protection are multdnstt additions.
+
 ## Go core API (gomobile)
 
 ```go
@@ -42,8 +52,9 @@ private inner class Protector : SocketProtector {
 ```
 
 Every outbound socket is created with a `net.Dialer.Control` hook (or the
-vaydns resolver `DialerControl`) that invokes it, so tunneled DNS/DoT/DoH never
-loop back into the TUN device.
+dnstt client `Options.Control`) that invokes it, so tunneled DNS/DoT/DoH never
+loop back into the TUN device. The app package is excluded from the VPN, so
+resolver and DoH host-name lookups may use the Android system resolver.
 
 ## Clone lifecycle
 
@@ -167,4 +178,4 @@ Dashboard can show all-app traffic while per-clone rows show proxied traffic.
 * Network changes call `NotifyNetworkChange()`, which drops stale backoff timers
   and reconnects that clone promptly.
 * All buffers are bounded: log ring 900 (Go) / 1500 (UI), UDPGW destinations 512,
-  SOCKS connections `MaxConns`, KCP queue 512.
+  SOCKS connections `MaxConns`, dnstt packet queue 128.
