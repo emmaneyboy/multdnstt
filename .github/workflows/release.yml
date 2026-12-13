@@ -153,6 +153,8 @@ jobs:
           "$GOBIN/gomobile" bind -v \
             -target="$GOMOBILE_TARGETS" \
             -androidapi "$ANDROID_API" \
+            -ldflags="-s -w" \
+            -trimpath \
             -javapkg=com.emmaneyboy.multdnstt \
             -o ../app/libs/multdnstt-core.aar \
             ./core

@@ -372,7 +372,34 @@ and merges are preserved).
 
 ---
 
-## 12. Manual smoke test (on a device, no local build)
+## 13. Size optimizations
+
+Both build types are intentionally slim:
+
+* **arm64-v8a only** — Gradle `abiFilters`, `gomobile -target=android/arm64`
+  and the hev staging step all agree on one ABI.
+* **R8 code shrinking + resource shrinking in both `debug` and `release`**.
+  Unused Compose icons, AppCompat resources, translations and code paths are
+  removed from the CI debug artifact too.
+* **English-only resources** via `resourceConfigurations += listOf("en")`.
+* Removed `ui-tooling`, `ui-tooling-preview` and `ui-test-manifest` from the
+  packaged app (no Compose previews are shipped).
+* Go core is linked with `-ldflags="-s -w" -trimpath` to drop symbol tables,
+  DWARF data and build paths from `libgojni.so`.
+* Packaging excludes META-INF licenses/notices/version files, Kotlin module
+  metadata and coroutine debug probes.
+* `dependenciesInfo { includeInApk = false; includeInBundle = false }` removes
+  the dependency metadata block.
+* Release AAB keeps language split support; the APK itself is a single
+  arm64-v8a artifact.
+
+The debug APK is now minified, so its stack traces are obfuscated. The mapping
+file (when needed for diagnostics) is produced at
+`app/build/outputs/mapping/debug/mapping.txt`.
+
+---
+
+## 14. Manual smoke test (on a device, no local build)
 
 1. Install the debug APK from CI artifacts.
 2. Add a profile (domain, public key, SSH credentials) and a resolver.

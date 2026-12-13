@@ -18,7 +18,7 @@
 }
 
 # Kotlin serialization
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -dontnote kotlinx.serialization.**
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -36,3 +36,15 @@
 
 # VpnService / service entry points are referenced from the manifest.
 -keep class com.emmaneyboy.multdnstt.vpn.MultDnsttVpnService { *; }
+
+# R8 optimisation settings that are safe for this app (no JNI/reflective
+# class-name lookups outside the explicitly kept classes above).
+-allowaccessmodification
+
+# Optional dependencies referenced by TLS/HTTP stacks.
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn org.slf4j.**
+-dontwarn javax.annotation.**
+-dontwarn kotlinx.coroutines.debug.**

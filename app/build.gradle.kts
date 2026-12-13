@@ -44,6 +44,10 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
 
+        // Ship only English UI strings; AndroidX/Compose otherwise bundle
+        // hundreds of unused translations.
+        resourceConfigurations += listOf("en")
+
         ndk {
             // arm64-v8a only: the gomobile targets, hev staging step and ABI
             // filters must all agree. Keeping one ABI drastically reduces APK
@@ -72,7 +76,14 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            isMinifyEnabled = false
+            // Minify debug builds too so CI artifacts (and sideloaded builds)
+            // do not carry every unused Compose icon, translation and class.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
         release {
             isMinifyEnabled = true
@@ -83,6 +94,12 @@ android {
             )
             signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
         }
+    }
+
+    dependenciesInfo {
+        // Drop the dependency-metadata block from APK/AAB.
+        includeInApk = false
+        includeInBundle = false
     }
 
     compileOptions {
@@ -101,6 +118,13 @@ android {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/DEPENDENCIES",
                 "META-INF/*.kotlin_module",
+                "META-INF/*.md",
+                "META-INF/*.txt",
+                "META-INF/*.version",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/INDEX.LIST",
+                "DebugProbesKt.bin",
             )
         }
         jniLibs {
@@ -133,7 +157,6 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
 
@@ -141,9 +164,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
-
-    debugImplementation(libs.androidx.compose.ui.tooling)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
