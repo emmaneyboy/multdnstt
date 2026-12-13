@@ -45,6 +45,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # Recent SDK repositories no longer publish the legacy "tools"
+          # package. Keep the setup action away from it; the explicit
+          # sdkmanager step below installs the platform/build-tools/NDK.
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

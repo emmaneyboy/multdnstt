@@ -351,6 +351,11 @@ and merges are preserved).
   keeps TCP working but breaks system DNS inside the VPN.
 * **No clones** → connect shows a validation message; create a profile and spawn
   clones first.
+* **`Failed to find package 'tools'`** → some `android-actions/setup-android`
+  releases still request the removed legacy SDK `tools` package by default.
+  Both workflows explicitly pass `packages: 'platform-tools'` so only maintained
+  packages are installed; platform/build-tools/NDK are installed by the explicit
+  `sdkmanager` step.
 * **hev native missing** → the service reports that hev failed to start. Check
   that all three ABI folders contain `libhev-socks5-tunnel.so` and that the APK
   was built by the workflow (not a partial local build).
