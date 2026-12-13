@@ -125,7 +125,9 @@ The manager keeps one SSH channel to `udpgwRemote` (default
 `127.0.0.1:7300`) per pinned clone, allocates a `conid` per destination, sends
 keepalives every 20 s, and recycles the channel on error. Replies are wrapped in
 SOCKS5 UDP datagrams and returned to the TUN client. The optional local listener
-on `127.0.0.1:7300` forwards raw udpgw TCP sessions to the pinned clone.
+on `127.0.0.1:7300` forwards raw udpgw TCP sessions to the pinned clone. UDPGW
+channel errors are tracked by the UDPGW manager and do not count as clone
+transport failures; clone health is determined by its own SSH health probes.
 
 ## Telemetry
 

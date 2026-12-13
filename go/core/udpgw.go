@@ -137,7 +137,6 @@ func (m *udpgwManager) proxyLocal(conn net.Conn) {
 	defer cancel()
 	remote, err := c.dialRaw(ctx, cfg.UdpGwRemote)
 	if err != nil {
-		c.noteFailure(err)
 		m.setErr(err)
 		m.eng.logs.debugf("udpgw", "local bridge dial failed: %v", err)
 		return
@@ -263,7 +262,6 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte) error {
 		if err != nil {
 			lastErr = err
 			m.setErr(err)
-			c.noteFailure(err)
 			continue
 		}
 		if err := s.send(dst, payload); err != nil {
@@ -275,7 +273,6 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte) error {
 				delete(m.sessions, c.cfg.ID)
 			}
 			m.mu.Unlock()
-			c.noteFailure(err)
 			continue
 		}
 		c.txBytes.Add(int64(len(payload)))

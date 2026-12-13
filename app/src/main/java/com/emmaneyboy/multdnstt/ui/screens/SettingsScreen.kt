@@ -162,7 +162,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                 HorizontalDivider()
                 LabeledSwitch(
                     title = "UDP gateway (udpgw)",
-                    subtitle = "Relay UDP through SSH direct-tcpip to 127.0.0.1:7300",
+                    subtitle = "Relay UDP through SSH to 127.0.0.1:7300; applied with Apply. UDP errors do not restart clones.",
                     checked = draft.udpgwEnabled,
                     onCheckedChange = { draft = draft.copy(udpgwEnabled = it) },
                 )
