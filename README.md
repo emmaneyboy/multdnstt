@@ -114,8 +114,9 @@ docs/
 ## 4. CI workflows (current syntax)
 
 Both workflows are self-contained: they install JDK 17, Go, the Android SDK/NDK,
-stage hev-socks5-tunnel, build the gomobile AAR, generate the Gradle wrapper and
-then build the app.
+stage hev-socks5-tunnel, build the gomobile AAR, generate the Gradle wrapper in
+an isolated empty project (so wrapper generation never resolves `:classpath` or
+touches Maven), and then build the app.
 
 ### 4.1 `.github/workflows/build-debug.yml`
 
@@ -385,6 +386,13 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
   Both workflows explicitly pass `packages: 'platform-tools'` so only maintained
   packages are installed; platform/build-tools/NDK are installed by the explicit
   `sdkmanager` step.
+* **Gradle wrapper generation fails resolving `:classpath`** → the wrapper is
+  generated in an isolated empty project, so it no longer configures the root
+  build or downloads AGP/Kotlin artifacts. Transient repository errors during
+  the real build are retried with the
+  `org.gradle.internal.repository.*` system properties in `gradle.properties`.
+  If a run still fails on dependency resolution, re-run the job once; persistent
+  failures indicate a real repository/coordinates problem, not the wrapper.
 * **hev native missing** → the service reports that hev failed to start. Check
   that the `arm64-v8a` folder contains `libhev-socks5-tunnel.so` and that the APK
   was built by the workflow (not a partial local build).

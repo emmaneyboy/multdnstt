@@ -35,7 +35,9 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
+          # Gradle caching is owned by gradle/actions/setup-gradle below; using
+          # the setup-java cache too produces two overlapping, sometimes stale
+          # caches for the same ~/.gradle directory.
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -175,7 +177,34 @@ jobs:
           echo "gomobile bindings verified."
 
       - name: Generate Gradle wrapper
-        run: gradle wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin
+        run: |
+          set -euo pipefail
+          # Generate the wrapper in an empty project. Running `gradle wrapper`
+          # in the repository root configures the root build and resolves the
+          # ':classpath' plugins from Google Maven / Maven Central, so a
+          # transient repository outage fails wrapper generation before any
+          # code is compiled. An isolated directory has no plugins or project
+          # dependencies, so this step uses only the locally installed Gradle
+          # distribution and never touches the network.
+          WRAPPER_DIR="$RUNNER_TEMP/wrapper-gen"
+          rm -rf "$WRAPPER_DIR"
+          mkdir -p "$WRAPPER_DIR"
+          printf 'rootProject.name = "wrapper-gen"\n' > "$WRAPPER_DIR/settings.gradle.kts"
+          (
+            cd "$WRAPPER_DIR"
+            gradle wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin --no-daemon
+          )
+
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p gradle/wrapper
+          cp "$WRAPPER_DIR/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/
+          cp "$WRAPPER_DIR/gradle/wrapper/gradle-wrapper.properties" gradle/wrapper/
+          cp "$WRAPPER_DIR/gradlew" "$WRAPPER_DIR/gradlew.bat" .
+          chmod +x gradlew
+
+          test -s gradle/wrapper/gradle-wrapper.jar
+          grep -q "gradle-${GRADLE_VERSION}-bin.zip" gradle/wrapper/gradle-wrapper.properties
+          echo "Gradle ${GRADLE_VERSION} wrapper generated without project configuration."
 
       - name: Determine version
         run: |
