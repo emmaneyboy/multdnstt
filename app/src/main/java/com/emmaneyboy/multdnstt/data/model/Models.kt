@@ -98,6 +98,18 @@ data class AppSettings(
     val udpgwEnabled: Boolean = true,
     val udpgwPort: Int = 7300,
     val stickyUdp: Boolean = true,
+    /**
+     * Advertise an IPv6 address and a ::/0 route inside the VPN. Only enable
+     * this when the dnstt/SSH server has working IPv6 egress; otherwise
+     * dual-stack destinations (Google, Play Store) fail before falling back.
+     */
+    val ipv6Enabled: Boolean = false,
+    /**
+     * Answer DNS locally inside hev-socks5-tunnel (mapped DNS) and let the
+     * server resolve names. Removes the dependency of name resolution on the
+     * UDP gateway and never hands AAAA records to apps.
+     */
+    val mappedDns: Boolean = true,
     val keepAliveSeconds: Int = 10,
     val keepAliveTarget: String = "1.1.1.1:443",
     val dns1: String = "8.8.8.8",
@@ -108,7 +120,7 @@ data class AppSettings(
     val maxQnameLen: Int = 0,
     val maxNumLabels: Int = 0,
     val logLevel: String = "info",
-    val maxConns: Int = 256,
+    val maxConns: Int = 512,
     val autoReconnect: Boolean = true,
     /** all | bypass | only */
     val splitMode: String = "all",

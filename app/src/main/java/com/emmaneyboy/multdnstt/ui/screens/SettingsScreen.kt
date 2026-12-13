@@ -88,7 +88,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
         item {
             SectionCard(
                 title = "DNS tunnel",
-                subtitle = "DNS1 and DNS2 are used for apps routed through the VPN.",
+                subtitle = "DNS1/DNS2 are used for apps routed through the VPN when mapped DNS is off.",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LabeledField(
@@ -107,7 +107,9 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     )
                 }
                 Text(
-                    "Defaults: Google Public DNS (8.8.8.8, 8.8.4.4). DNS uses the VPN and requires UDP gateway support. Android Private DNS may also open encrypted DNS over TCP/853. Reconnect after applying.",
+                    "Mapped DNS (default) answers queries locally and lets the server resolve names, so the " +
+                        "UDP gateway is not needed for name resolution. With mapped DNS off, queries go to " +
+                        "DNS1/DNS2 through the tunnel and require a working UDP gateway. Reconnect after applying.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -175,6 +177,22 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                 )
                 HorizontalDivider()
                 LabeledSwitch(
+                    title = "Mapped DNS (recommended)",
+                    subtitle = "Answer DNS inside hev-socks5-tunnel and let the server resolve names. " +
+                        "Removes the UDP gateway from the DNS path and never returns AAAA records. " +
+                        "DNS1/DNS2 are ignored while enabled.",
+                    checked = draft.mappedDns,
+                    onCheckedChange = { draft = draft.copy(mappedDns = it) },
+                )
+                LabeledSwitch(
+                    title = "Route IPv6 in the VPN",
+                    subtitle = "Only enable when the dnstt/SSH server has working IPv6. Advertising ::/0 " +
+                        "with an IPv4-only server breaks dual-stack sites (Google Play, YouTube).",
+                    checked = draft.ipv6Enabled,
+                    onCheckedChange = { draft = draft.copy(ipv6Enabled = it) },
+                )
+                HorizontalDivider()
+                LabeledSwitch(
                     title = "dnstt wire compatibility",
                     subtitle = "Use the original dnstt protocol (recommended for standard servers)",
                     checked = draft.dnsCompat,
@@ -206,6 +224,8 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                                 udpgwEnabled = draft.udpgwEnabled,
                                 udpgwPort = draft.udpgwPort,
                                 stickyUdp = draft.stickyUdp,
+                                mappedDns = draft.mappedDns,
+                                ipv6Enabled = draft.ipv6Enabled,
                                 keepAliveSeconds = draft.keepAliveSeconds,
                                 keepAliveTarget = draft.keepAliveTarget,
                                 dnsCompat = draft.dnsCompat,

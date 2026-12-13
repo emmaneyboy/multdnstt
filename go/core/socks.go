@@ -9,7 +9,6 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +26,16 @@ const (
 	socksRepHostUnreach   = 0x04
 	socksRepConnRefused   = 0x05
 	socksRepCmdNotSupport = 0x07
+
+	// Handshake and direct-tcpip setup budgets. The connect budget stays
+	// below hev's connect-timeout (25 s) so a client never waits for a reply
+	// that can no longer be delivered.
+	socksHandshakeTimeout = 20 * time.Second
+	socksConnectTimeout   = 20 * time.Second
+
+	// Grace period that keeps half-closed streams readable before both sides
+	// are torn down. A long tail here pins worker slots on busy sites.
+	pipeHalfCloseGrace = 2 * time.Second
 )
 
 // socksServer is the local balancer that hev-socks5-tunnel connects to.
@@ -41,7 +50,6 @@ type socksServer struct {
 	ctx       context.Context
 	wg        sync.WaitGroup
 	closeOnce sync.Once
-	udpClient atomic.Value // string
 }
 
 func newSocksServer(e *Engine) (*socksServer, error) {
@@ -114,15 +122,18 @@ func (s *socksServer) acceptLoop() {
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
-		select {
-		case s.sem <- struct{}{}:
-		case <-s.ctx.Done():
-			_ = conn.Close()
-			return
-		}
+		// Acquire the worker slot off the accept path: blocking here would
+		// stall the listener and, with it, every new SOCKS handshake while
+		// the pool is saturated.
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			select {
+			case s.sem <- struct{}{}:
+			case <-s.ctx.Done():
+				_ = conn.Close()
+				return
+			}
 			defer func() { <-s.sem }()
 			s.handleConn(conn)
 		}()
@@ -131,7 +142,7 @@ func (s *socksServer) acceptLoop() {
 
 func (s *socksServer) handleConn(conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(socksHandshakeTimeout))
 	if err := s.handshake(conn); err != nil {
 		s.eng.logs.debugf("socks", "client handshake failed: %v", err)
 		return
@@ -250,7 +261,10 @@ func writeSocksReply(w io.Writer, rep byte, ip net.IP, port int) error {
 
 func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error {
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
+	// Negotiation is already done; the dial may legitimately take longer than
+	// the handshake budget on a DNS tunnel, so clear the deadline first.
+	_ = conn.SetDeadline(time.Time{})
+	ctx, cancel := context.WithTimeout(s.ctx, socksConnectTimeout)
 	defer cancel()
 
 	upstream, _, err := s.eng.dialViaAny(ctx, target)
@@ -264,8 +278,7 @@ func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error 
 	if err := writeSocksReply(conn, socksRepSuccess, nil, 0); err != nil {
 		return err
 	}
-	// The handshake deadline only protects negotiation; long-lived streams
-	// must not inherit it.
+	// Long-lived streams must not inherit the negotiation deadline.
 	_ = conn.SetDeadline(time.Time{})
 	pipeConns(conn, upstream)
 	return nil
@@ -281,12 +294,12 @@ func (s *socksServer) handleUDPAssociate(conn net.Conn) error {
 	if ip == nil || ip.IsUnspecified() {
 		ip = net.IPv4(127, 0, 0, 1)
 	}
+	// Drop the negotiation deadline before replying: the association lives as
+	// long as the TCP control connection.
+	_ = conn.SetDeadline(time.Time{})
 	if err := writeSocksReply(conn, socksRepSuccess, ip, local.Port); err != nil {
 		return err
 	}
-	// The association lives as long as the TCP control connection; drop the
-	// short negotiation deadline first.
-	_ = conn.SetDeadline(time.Time{})
 	_, _ = io.Copy(io.Discard, conn)
 	return nil
 }
@@ -310,12 +323,11 @@ func (s *socksServer) udpLoop() {
 		}
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
-		s.udpClient.Store(src.String())
-		s.handleUDPPacket(packet)
+		s.handleUDPPacket(packet, src)
 	}
 }
 
-func (s *socksServer) handleUDPPacket(packet []byte) {
+func (s *socksServer) handleUDPPacket(packet []byte, client *net.UDPAddr) {
 	parsed, err := parseSocksUDPDatagram(packet)
 	if err != nil {
 		s.eng.logs.debugf("socks", "bad udp datagram: %v", err)
@@ -323,6 +335,14 @@ func (s *socksServer) handleUDPPacket(packet []byte) {
 	}
 	ip := parsed.ip
 	if ip == nil {
+		if s.eng.config().MappedDns {
+			// With hev's mapped DNS the SOCKS layer receives hostnames for UDP
+			// flows (QUIC, games). Resolving them here would loop back into
+			// the VPN resolver and hand out fake addresses, so drop the
+			// datagram; affected apps fall back to TCP.
+			s.eng.logs.debugf("socks", "udp to %s dropped: mapped dns is active", parsed.host)
+			return
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
 		ips, lerr := lookupHost(ctx, s.eng.udpResolver(), parsed.host)
 		cancel()
@@ -333,24 +353,21 @@ func (s *socksServer) handleUDPPacket(packet []byte) {
 		ip = ips[0]
 	}
 	dst := &net.UDPAddr{IP: ip, Port: parsed.port}
-	if err := s.eng.udpgwSend(dst, parsed.payload); err != nil {
+	if err := s.eng.udpgwSend(dst, parsed.payload, client); err != nil {
 		s.eng.logs.debugf("socks", "udp %s failed: %v", dst.String(), err)
 	}
 }
 
-// deliverUDP wraps a UDP payload returned by the pinned udpgw clone into a
-// SOCKS5 UDP datagram and sends it back to the last active client.
-func (s *socksServer) deliverUDP(src *net.UDPAddr, payload []byte) {
-	client, _ := s.udpClient.Load().(string)
-	if client == "" {
-		return
-	}
-	addr, err := net.ResolveUDPAddr("udp", client)
-	if err != nil {
+// deliverUDP wraps a gateway reply and routes it to the SOCKS client that
+// owns the flow. hev keeps one UDP association per flow, so the reply must go
+// back to that exact socket, never to "the last client that sent something".
+func (s *socksServer) deliverUDP(src *net.UDPAddr, payload []byte, client *net.UDPAddr) {
+	if client == nil {
+		s.eng.logs.debugf("socks", "udp reply from %s dropped: no owner", src.String())
 		return
 	}
 	packet := buildSocksUDPDatagram(src, payload)
-	if _, err := s.udpConn.WriteToUDP(packet, addr); err != nil {
+	if _, err := s.udpConn.WriteToUDP(packet, client); err != nil {
 		s.eng.logs.debugf("socks", "udp reply to client failed: %v", err)
 	}
 }
@@ -449,7 +466,7 @@ func pipeConns(a, b net.Conn) {
 	<-done
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(pipeHalfCloseGrace):
 	}
 	_ = a.Close()
 	_ = b.Close()

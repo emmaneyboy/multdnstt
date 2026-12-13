@@ -560,12 +560,12 @@ func (e *Engine) dialViaAny(ctx context.Context, addr string) (net.Conn, *clone,
 	return nil, nil, lastErr
 }
 
-func (e *Engine) deliverUDP(dst *net.UDPAddr, payload []byte) {
+func (e *Engine) deliverUDP(src *net.UDPAddr, payload []byte, client *net.UDPAddr) {
 	e.mu.Lock()
 	s := e.socks
 	e.mu.Unlock()
 	if s != nil {
-		s.deliverUDP(dst, payload)
+		s.deliverUDP(src, payload, client)
 	}
 }
 

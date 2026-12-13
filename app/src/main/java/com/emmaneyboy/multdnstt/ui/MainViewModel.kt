@@ -137,6 +137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             logLevel = snapshot.settings.logLevel,
             dns1 = snapshot.settings.dns1.trim(),
             dns2 = snapshot.settings.dns2.trim(),
+            ipv6Enabled = snapshot.settings.ipv6Enabled,
+            mappedDns = snapshot.settings.mappedDns,
         )
     }
 

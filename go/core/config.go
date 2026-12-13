@@ -58,6 +58,7 @@ type Config struct {
 	UdpGwPort         int           `json:"udpgwPort"`
 	UdpGwRemote       string        `json:"udpgwRemote"`
 	StickyUDP         bool          `json:"stickyUdp"`
+	MappedDns         bool          `json:"mappedDns"`
 	KeepAliveSeconds  int           `json:"keepAliveSeconds"`
 	KeepAliveTarget   string        `json:"keepAliveTarget"`
 	DNSTTCompat       bool          `json:"dnsCompat"`
@@ -94,7 +95,7 @@ func (c *Config) applyDefaults() {
 		c.RecordType = "txt"
 	}
 	if c.MaxConns <= 0 {
-		c.MaxConns = 256
+		c.MaxConns = 512
 	}
 	if c.ConnectTimeoutSec <= 0 {
 		c.ConnectTimeoutSec = 20

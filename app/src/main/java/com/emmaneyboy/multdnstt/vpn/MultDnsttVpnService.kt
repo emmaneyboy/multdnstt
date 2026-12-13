@@ -43,6 +43,8 @@ class MultDnsttVpnService : VpnService() {
         const val EXTRA_LOG_LEVEL = "log_level"
         const val EXTRA_DNS1 = "dns1"
         const val EXTRA_DNS2 = "dns2"
+        const val EXTRA_IPV6 = "ipv6"
+        const val EXTRA_MAPPED_DNS = "mapped_dns"
 
         const val CHANNEL_ID = "vpn_status"
         private const val NOTIFICATION_ID = 0x4D44
@@ -50,6 +52,14 @@ class MultDnsttVpnService : VpnService() {
         private const val TUN_ADDRESS6 = "fd00:2:fd00:1::1"
         private const val TUN_PREFIX = 30
         private const val TUN_PREFIX6 = 64
+
+        // Mapped DNS: hev answers these queries locally with fake IPs from
+        // MAPDNS_NETWORK and forwards the hostnames to the SOCKS server.
+        private const val MAPDNS_ADDRESS = "198.18.0.2"
+        private const val MAPDNS_PORT = 53
+        private const val MAPDNS_NETWORK = "100.64.0.0"
+        private const val MAPDNS_NETMASK = "255.192.0.0"
+        private const val MAPDNS_CACHE_SIZE = 10000
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -88,9 +98,24 @@ class MultDnsttVpnService : VpnService() {
                 val logLevel = intent.getStringExtra(EXTRA_LOG_LEVEL) ?: "info"
                 val dns1 = intent.getStringExtra(EXTRA_DNS1) ?: "8.8.8.8"
                 val dns2 = intent.getStringExtra(EXTRA_DNS2) ?: "8.8.4.4"
+                val ipv6Enabled = intent.getBooleanExtra(EXTRA_IPV6, false)
+                val mappedDns = intent.getBooleanExtra(EXTRA_MAPPED_DNS, true)
                 stopRequested = false
                 startInForeground("Connecting…", "Bringing up dnstt clones")
-                scope.launch { connect(config, splitMode, packages, mtu, socksPort, logLevel, dns1, dns2) }
+                scope.launch {
+                    connect(
+                        config,
+                        splitMode,
+                        packages,
+                        mtu,
+                        socksPort,
+                        logLevel,
+                        dns1,
+                        dns2,
+                        ipv6Enabled,
+                        mappedDns,
+                    )
+                }
                 return START_NOT_STICKY
             }
 
@@ -111,6 +136,8 @@ class MultDnsttVpnService : VpnService() {
         logLevel: String,
         dns1: String,
         dns2: String,
+        ipv6Enabled: Boolean,
+        mappedDns: Boolean,
     ) {
         connectMutex.withLock {
             if (active) return
@@ -121,18 +148,40 @@ class MultDnsttVpnService : VpnService() {
             }
             try {
                 VpnController.report(VpnState.Connecting)
-                LogRepository.local("info", "vpn", "preparing TUN (mtu=$mtu, split=$splitMode)")
+                LogRepository.local(
+                    "info",
+                    "vpn",
+                    "preparing TUN (mtu=$mtu, split=$splitMode, ipv6=$ipv6Enabled, mapdns=$mappedDns)",
+                )
 
                 val builder = this.Builder()
                     .setSession("multdnstt")
                     .setMtu(mtu.coerceIn(1280, 8500))
                     .addAddress(TUN_ADDRESS, TUN_PREFIX)
-                    .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
                     .addRoute("0.0.0.0", 0)
-                    .addRoute("::", 0)
-                    .addDnsServer(dns1)
-                    .addDnsServer(dns2)
                     .setBlocking(false)
+
+                if (ipv6Enabled) {
+                    builder
+                        .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
+                        .addRoute("::", 0)
+                } else {
+                    LogRepository.local(
+                        "info",
+                        "vpn",
+                        "IPv6 disabled: app traffic stays IPv4-only (enable only if the server has IPv6 egress)",
+                    )
+                }
+
+                if (mappedDns) {
+                    // hev answers DNS locally and forwards hostnames to the
+                    // SOCKS balancer, so name resolution no longer depends on
+                    // the UDP gateway and apps never receive AAAA answers.
+                    builder.addDnsServer(MAPDNS_ADDRESS)
+                } else {
+                    builder.addDnsServer(dns1)
+                    builder.addDnsServer(dns2)
+                }
 
                 applySplitTunnel(builder, splitMode, packages)
 
@@ -144,7 +193,7 @@ class MultDnsttVpnService : VpnService() {
                 EngineHolder.start(engineConfig, Protector())
                 LogRepository.local("info", "vpn", "Go engine started")
 
-                val configFile = writeHevConfig(socksPort, mtu, logLevel)
+                val configFile = writeHevConfig(socksPort, mtu, logLevel, ipv6Enabled, mappedDns)
                 if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
                     error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
                 }
@@ -227,20 +276,41 @@ class MultDnsttVpnService : VpnService() {
         }
     }
 
-    private fun writeHevConfig(socksPort: Int, mtu: Int, logLevel: String): File {
+    private fun writeHevConfig(
+        socksPort: Int,
+        mtu: Int,
+        logLevel: String,
+        ipv6Enabled: Boolean,
+        mappedDns: Boolean,
+    ): File {
         val hevLevel = if (logLevel in setOf("debug", "info", "warn", "error")) logLevel else "warn"
+        val effectiveMtu = mtu.coerceIn(1280, 8500)
         val yaml = buildString {
             appendLine("tunnel:")
             appendLine("  name: tun0")
-            appendLine("  mtu: ${mtu.coerceIn(1280, 8500)}")
+            appendLine("  mtu: $effectiveMtu")
             appendLine("  multi-queue: false")
+            appendLine("  ipv4: $TUN_ADDRESS")
+            if (ipv6Enabled) {
+                appendLine("  ipv6: '$TUN_ADDRESS6'")
+            }
             appendLine("socks5:")
             appendLine("  address: 127.0.0.1")
             appendLine("  port: $socksPort")
             appendLine("  udp: 'udp'")
+            if (mappedDns) {
+                appendLine("mapdns:")
+                appendLine("  address: $MAPDNS_ADDRESS")
+                appendLine("  port: $MAPDNS_PORT")
+                appendLine("  network: $MAPDNS_NETWORK")
+                appendLine("  netmask: $MAPDNS_NETMASK")
+                appendLine("  cache-size: $MAPDNS_CACHE_SIZE")
+            }
             appendLine("misc:")
             appendLine("  task-stack-size: 86016")
-            appendLine("  connect-timeout: 15000")
+            // The SOCKS handshake budget in Go is 20 s; leave headroom so hev
+            // does not give up on a slow DNS tunnel first.
+            appendLine("  connect-timeout: 25000")
             appendLine("  tcp-read-write-timeout: 300000")
             appendLine("  udp-read-write-timeout: 60000")
             appendLine("  max-session-count: 1024")

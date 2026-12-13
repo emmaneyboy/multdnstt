@@ -83,6 +83,7 @@ object EngineConfigFactory {
             udpgwEnabled = s.udpgwEnabled,
             udpgwPort = s.udpgwPort.coerceIn(1024, 65535),
             stickyUdp = s.stickyUdp,
+            mappedDns = s.mappedDns,
             keepAliveSeconds = s.keepAliveSeconds.coerceIn(5, 300),
             keepAliveTarget = s.keepAliveTarget.ifBlank { "1.1.1.1:443" },
             dnsCompat = s.dnsCompat,

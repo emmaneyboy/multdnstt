@@ -276,11 +276,11 @@ level, pause/resume, clear, copy or export via the share sheet.
 
 ### Settings
 Theme (system/light/dark), strategy, MTU, SOCKS port, dnstt keep-alive interval
-and target, VPN DNS1/DNS2, UDPGW toggle/port, sticky UDP, dnstt wire
-compatibility, downstream record type, QNAME/label limits, max connections,
-log level, automatic reconnect, battery helpers, export/import, reset traffic,
-live logs, and **Restore default settings** (confirmation dialog; profiles,
-resolvers, clones and merges are preserved).
+and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6 routing (default off),
+UDPGW toggle/port, sticky UDP, dnstt wire compatibility, downstream record type,
+QNAME/label limits, max connections, log level, automatic reconnect, battery
+helpers, export/import, reset traffic, live logs, and **Restore default settings**
+(confirmation dialog; profiles, resolvers, clones and merges are preserved).
 
 ---
 
@@ -299,8 +299,11 @@ resolvers, clones and merges are preserved).
   half-close and byte accounting per clone.
 * **udpgw** implements the badvpn wire format:
   `uint16 LE length | flags(1) | conid(2 LE) | addr(4+2 or 16+2) | payload`,
-  with keepalive frames (`flags=1`, `conid=0`). Stickiness is enforced by the
-  manager; when the pinned clone becomes unhealthy the next datagram re-pins.
+  with keepalive frames (`flags=1`, `conid=0`) every 8 s (badvpn drops idle
+  clients after 20 s). Replies are demultiplexed by the echoed `conid` and
+  returned only to the SOCKS UDP association that owns the flow, because hev
+  opens one UDP association per flow. Stickiness is enforced by the manager;
+  when the pinned clone becomes unhealthy the next datagram re-pins.
 * **Telemetry** is computed inside Go (byte counters + BPS) and polled as JSON;
   the UI is throttled to 800 ms and log buffers are capped.
 * **Reconcile** hashes each fully resolved clone config. `UpdateConfig` starts,
@@ -343,15 +346,26 @@ resolvers, clones and merges are preserved).
 * **Remote prerequisites**: the dnstt server must forward to an SSH server
   (its target address), and the SSH server must allow `direct-tcpip` forwarding.
   For UDP, a **udpgw** server must listen on `127.0.0.1:7300` on the SSH host
-  (badvpn udpgw or compatible).
+  (badvpn udpgw or compatible). With mapped DNS (default) the SSH host also
+  resolves app hostnames, so it must have a working system resolver; run
+  `udpgw` with `--max-clients` at least equal to your clone count (badvpn
+  defaults to 3) if you use several clones or non-sticky UDP.
 * **TCP streams that are already open** when a clone dies are closed (SSH channels
   cannot be migrated transparently); the app retries and new connections fail
   over. UDP re-pins automatically on the next datagram.
-* **System DNS** uses the configurable VPN DNS1/DNS2 addresses (defaults:
-  Google Public DNS `8.8.8.8` and `8.8.4.4`) inside the tunnel, so it requires
-  the UDP gateway to be enabled and healthy. The dnstt transport resolvers are
-  configured separately per clone. Disabling UDPGW keeps TCP working but
-  breaks system DNS inside the VPN.
+* **System DNS** is answered locally by hev's **mapped DNS** by default: queries
+  are answered with fake IPv4 addresses and the hostnames are forwarded through
+  SOCKS/SSH so the server resolves them. This keeps name resolution independent
+  of the UDP gateway and never returns AAAA records. Turning mapped DNS off
+  restores tunnel DNS via VPN DNS1/DNS2 (defaults `8.8.8.8`/`8.8.4.4`), which
+  requires a healthy UDP gateway; disabling UDPGW then keeps TCP working but
+  breaks name resolution inside the VPN. The dnstt transport resolvers are
+  configured separately per clone.
+* **IPv6 is not routed by default.** The TUN advertises only IPv4 unless *Route
+  IPv6 in the VPN* is enabled, because the IPv6 connection is opened by the
+  dnstt/SSH server: with an IPv4-only (or blackholed) server, advertising `::/0`
+  makes dual-stack sites — Google Play, YouTube, GMS — fail or time out. Enable
+  it only when the server has verified IPv6 egress.
 * **No clones** → connect shows a validation message; create a profile and spawn
   clones first.
 * **`Failed to find package 'tools'`** → some `android-actions/setup-android`

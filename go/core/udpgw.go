@@ -147,28 +147,39 @@ func (m *udpgwManager) proxyLocal(conn net.Conn) {
 
 func (m *udpgwManager) maintenanceLoop() {
 	defer m.wg.Done()
-	ticker := time.NewTicker(20 * time.Second)
+	// badvpn disconnects a client after 20 s without traffic, so keepalives
+	// must be comfortably below that; checking the pin every third tick keeps
+	// the original ~24 s cadence.
+	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
+	ticks := 0
 	for {
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
+			ticks++
+
+			if ticks%3 == 0 {
+				m.mu.Lock()
+				pinned := m.pinned
+				m.mu.Unlock()
+				if pinned != "" {
+					c := m.eng.cloneByID(pinned)
+					if c == nil || !c.usable(nil) {
+						m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
+						m.pick()
+					}
+				}
+			}
+
 			m.mu.Lock()
-			pinned := m.pinned
 			sessions := make([]*udpgwSession, 0, len(m.sessions))
 			for _, s := range m.sessions {
 				sessions = append(sessions, s)
 			}
 			m.mu.Unlock()
 
-			if pinned != "" {
-				c := m.eng.cloneByID(pinned)
-				if c == nil || !c.usable(nil) {
-					m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
-					m.pick()
-				}
-			}
 			for _, s := range sessions {
 				if err := s.keepAlive(); err != nil {
 					s.closeWithError(err)
@@ -248,7 +259,7 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	return s, nil
 }
 
-func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte) error {
+func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
 	if !m.eng.config().UdpGwEnabled {
 		return errors.New("udp gateway is disabled in settings")
 	}
@@ -264,7 +275,7 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte) error {
 			m.setErr(err)
 			continue
 		}
-		if err := s.send(dst, payload); err != nil {
+		if err := s.send(dst, payload, client); err != nil {
 			lastErr = err
 			m.setErr(err)
 			s.closeWithError(err)
@@ -287,38 +298,11 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte) error {
 	return lastErr
 }
 
-func (m *udpgwManager) handleSocksUDP(packet []byte) {
-	parsed, err := parseSocksUDPDatagram(packet)
-	if err != nil {
-		m.eng.logs.debugf("udpgw", "invalid socks udp datagram: %v", err)
-		return
-	}
-	ip := parsed.ip
-	if ip == nil {
-		ctx := m.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		lookupCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		ips, lerr := lookupHost(lookupCtx, m.eng.udpResolver(), parsed.host)
-		cancel()
-		if lerr != nil {
-			m.eng.logs.debugf("udpgw", "resolve %s failed: %v", parsed.host, lerr)
-			return
-		}
-		ip = ips[0]
-	}
-	dst := &net.UDPAddr{IP: ip, Port: parsed.port}
-	if err := m.send(dst, parsed.payload); err != nil {
-		m.eng.logs.debugf("udpgw", "udp send %s failed: %v", dst.String(), err)
-	}
-}
-
-func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []byte) {
+func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []byte, client *net.UDPAddr) {
 	if c := m.eng.cloneByID(cloneID); c != nil {
 		c.rxBytes.Add(int64(len(payload)))
 	}
-	m.eng.deliverUDP(src, payload)
+	m.eng.deliverUDP(src, payload, client)
 }
 
 func (m *udpgwManager) onCloneDown(id string) {
@@ -373,15 +357,16 @@ func (m *udpgwManager) snapshot() UdpGwSnapshot {
 	return out
 }
 
-// udpgwSend is used by the SOCKS5 UDP relay.
-func (e *Engine) udpgwSend(dst *net.UDPAddr, payload []byte) error {
+// udpgwSend is used by the SOCKS5 UDP relay. The client address identifies the
+// SOCKS UDP association (hev uses one per flow) that owns the datagram.
+func (e *Engine) udpgwSend(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
 	e.mu.Lock()
 	m := e.udpgw
 	e.mu.Unlock()
 	if m == nil {
 		return errors.New("udp gateway is disabled")
 	}
-	return m.send(dst, payload)
+	return m.send(dst, payload, client)
 }
 
 type udpgwSession struct {
@@ -392,6 +377,8 @@ type udpgwSession struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	conIDs  map[string]uint16
+	owners  map[uint16]*net.UDPAddr
+	last    *net.UDPAddr
 	next    uint16
 	closed  atomic.Bool
 }
@@ -402,6 +389,7 @@ func newUDPGWSession(m *udpgwManager, c *clone, conn net.Conn) *udpgwSession {
 		cloneID: c.cfg.ID,
 		conn:    conn,
 		conIDs:  make(map[string]uint16),
+		owners:  make(map[uint16]*net.UDPAddr),
 		next:    uint16(time.Now().UnixNano() & 0x3fff),
 	}
 }
@@ -410,8 +398,14 @@ func (s *udpgwSession) start() {
 	go s.readLoop()
 }
 
-func (s *udpgwSession) conIDFor(dst *net.UDPAddr) uint16 {
+// conIDFor allocates a gateway connection per SOCKS UDP association and
+// destination. hev opens one association per flow, so keying by client keeps
+// each flow on its own remote socket and makes reply routing unambiguous.
+func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) uint16 {
 	key := dst.String()
+	if client != nil {
+		key = client.String() + "|" + key
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id, ok := s.conIDs[key]; ok {
@@ -419,6 +413,7 @@ func (s *udpgwSession) conIDFor(dst *net.UDPAddr) uint16 {
 	}
 	if len(s.conIDs) > 512 {
 		s.conIDs = make(map[string]uint16)
+		s.owners = make(map[uint16]*net.UDPAddr)
 	}
 	s.next++
 	id := s.next
@@ -426,8 +421,33 @@ func (s *udpgwSession) conIDFor(dst *net.UDPAddr) uint16 {
 	return id
 }
 
-func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte) error {
-	conID := s.conIDFor(dst)
+// remember records which SOCKS UDP association owns a conid. The badvpn reply
+// repeats the conid, which is how replies are routed back to the right socket.
+func (s *udpgwSession) remember(conID uint16, client *net.UDPAddr) {
+	if client == nil {
+		return
+	}
+	cp := *client
+	s.mu.Lock()
+	s.owners[conID] = &cp
+	s.last = &cp
+	s.mu.Unlock()
+}
+
+func (s *udpgwSession) ownerFor(conID uint16) *net.UDPAddr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if owner, ok := s.owners[conID]; ok {
+		return owner
+	}
+	// A conid can be recycled after a session reset; fall back to the most
+	// recent association instead of dropping the reply on the floor.
+	return s.last
+}
+
+func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
+	conID := s.conIDFor(dst, client)
+	s.remember(conID, client)
 	frame, err := encodeUDPGWFrame(dst, payload, conID, 0)
 	if err != nil {
 		return err
@@ -484,6 +504,9 @@ func (s *udpgwSession) readLoop() {
 		if flags&udpgwFlagKeepAlive != 0 {
 			continue
 		}
+		// The gateway echoes the conid so a reply can be mapped back to the
+		// SOCKS UDP association that created the flow.
+		conID := binary.LittleEndian.Uint16(payload[1:3])
 		off := 3
 		var dst *net.UDPAddr
 		if flags&udpgwFlagIPv6 != 0 {
@@ -508,7 +531,7 @@ func (s *udpgwSession) readLoop() {
 		}
 		data := make([]byte, len(payload)-off)
 		copy(data, payload[off:])
-		s.mgr.handleReply(s.cloneID, dst, data)
+		s.mgr.handleReply(s.cloneID, dst, data, s.ownerFor(conID))
 	}
 }
 

@@ -105,8 +105,13 @@ healthy.
   remote server resolves names. Successful reply uses `0.0.0.0:0`.
 * UDP ASSOCIATE: reply carries the loopback relay address/port. Datagrams follow
   RFC 1928 (`RSV RSV FRAG ATYP ADDR PORT DATA`); FRAG != 0 is dropped.
-* One shared loopback UDP socket; replies are sent back to the most recent
-  client source address (single hev client per device).
+* One shared loopback UDP socket. hev creates one UDP association per flow, so
+  replies are demultiplexed by the `conid` echoed by udpgw and returned only to
+  the SOCKS client that owns that flow (never to "the last client").
+* With mapped DNS enabled, hev answers A queries locally and passes hostnames to
+  the SOCKS layer, which forwards them to the server over SSH `direct-tcpip`.
+  UDP flows that carry a hostname (QUIC, games) are dropped rather than resolved
+  back through the VPN resolver.
 * Byte counters are attached to the clone carrying the stream
   (`countingConn`), so per-clone TX/RX is exact for proxied traffic.
 
@@ -122,10 +127,12 @@ flags:       KEEPALIVE=1 REBIND=2 DNS=4 IPV6=8
 ```
 
 The manager keeps one SSH channel to `udpgwRemote` (default
-`127.0.0.1:7300`) per pinned clone, allocates a `conid` per destination, sends
-keepalives every 20 s, and recycles the channel on error. Replies are wrapped in
-SOCKS5 UDP datagrams and returned to the TUN client. The optional local listener
-on `127.0.0.1:7300` forwards raw udpgw TCP sessions to the pinned clone. UDPGW
+`127.0.0.1:7300`) per pinned clone, allocates a `conid` per SOCKS UDP
+association and destination, sends keepalives every 8 s (badvpn drops idle
+clients after 20 s), and recycles the channel on error. The reply `conid`
+identifies the SOCKS UDP association that owns the flow, so replies are wrapped
+and returned only to that client. The optional local listener on
+`127.0.0.1:7300` forwards raw udpgw TCP sessions to the pinned clone. UDPGW
 channel errors are tracked by the UDPGW manager and do not count as clone
 transport failures; clone health is determined by its own SSH health probes.
 

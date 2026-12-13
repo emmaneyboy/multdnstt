@@ -37,6 +37,8 @@ data class VpnLaunch(
     val logLevel: String,
     val dns1: String,
     val dns2: String,
+    val ipv6Enabled: Boolean,
+    val mappedDns: Boolean,
 )
 
 /**
@@ -61,6 +63,8 @@ object VpnController {
             putExtra(MultDnsttVpnService.EXTRA_LOG_LEVEL, launch.logLevel)
             putExtra(MultDnsttVpnService.EXTRA_DNS1, launch.dns1)
             putExtra(MultDnsttVpnService.EXTRA_DNS2, launch.dns2)
+            putExtra(MultDnsttVpnService.EXTRA_IPV6, launch.ipv6Enabled)
+            putExtra(MultDnsttVpnService.EXTRA_MAPPED_DNS, launch.mappedDns)
         }
         ContextCompat.startForegroundService(context, intent)
     }
