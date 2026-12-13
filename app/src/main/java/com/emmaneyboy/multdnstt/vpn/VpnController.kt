@@ -39,6 +39,7 @@ data class VpnLaunch(
     val dns2: String,
     val ipv6Enabled: Boolean,
     val mappedDns: Boolean,
+    val connectTimeoutMs: Int,
 )
 
 /**
@@ -65,6 +66,7 @@ object VpnController {
             putExtra(MultDnsttVpnService.EXTRA_DNS2, launch.dns2)
             putExtra(MultDnsttVpnService.EXTRA_IPV6, launch.ipv6Enabled)
             putExtra(MultDnsttVpnService.EXTRA_MAPPED_DNS, launch.mappedDns)
+            putExtra(MultDnsttVpnService.EXTRA_CONNECT_TIMEOUT_MS, launch.connectTimeoutMs)
         }
         ContextCompat.startForegroundService(context, intent)
     }

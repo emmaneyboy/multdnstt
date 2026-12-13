@@ -2,6 +2,26 @@ package core
 
 import "testing"
 
+func TestAdaptiveScorePrefersLowerLatency(t *testing.T) {
+	fast := &clone{cfg: CloneConfig{Weight: 1, Priority: 10}}
+	fast.latencyMs = 50
+	slow := &clone{cfg: CloneConfig{Weight: 1, Priority: 10}}
+	slow.latencyMs = 200
+	if fast.adaptiveScore() >= slow.adaptiveScore() {
+		t.Fatalf("fast score %d >= slow score %d", fast.adaptiveScore(), slow.adaptiveScore())
+	}
+}
+
+func TestAdaptiveScoreHonoursWeight(t *testing.T) {
+	plain := &clone{cfg: CloneConfig{Weight: 1, Priority: 10}}
+	plain.latencyMs = 100
+	weighted := &clone{cfg: CloneConfig{Weight: 2, Priority: 10}}
+	weighted.latencyMs = 100
+	if weighted.adaptiveScore() >= plain.adaptiveScore() {
+		t.Fatalf("weighted score %d >= plain score %d", weighted.adaptiveScore(), plain.adaptiveScore())
+	}
+}
+
 func TestReconnectOnNetworkChangeOnlySignalsActiveClones(t *testing.T) {
 	tests := []struct {
 		name  string

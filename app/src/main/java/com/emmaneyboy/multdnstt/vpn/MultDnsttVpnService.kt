@@ -45,6 +45,7 @@ class MultDnsttVpnService : VpnService() {
         const val EXTRA_DNS2 = "dns2"
         const val EXTRA_IPV6 = "ipv6"
         const val EXTRA_MAPPED_DNS = "mapped_dns"
+        const val EXTRA_CONNECT_TIMEOUT_MS = "connect_timeout_ms"
 
         const val CHANNEL_ID = "vpn_status"
         private const val NOTIFICATION_ID = 0x4D44
@@ -100,6 +101,7 @@ class MultDnsttVpnService : VpnService() {
                 val dns2 = intent.getStringExtra(EXTRA_DNS2) ?: "8.8.4.4"
                 val ipv6Enabled = intent.getBooleanExtra(EXTRA_IPV6, false)
                 val mappedDns = intent.getBooleanExtra(EXTRA_MAPPED_DNS, true)
+                val connectTimeoutMs = intent.getIntExtra(EXTRA_CONNECT_TIMEOUT_MS, 25000)
                 stopRequested = false
                 startInForeground("Connecting…", "Bringing up dnstt clones")
                 scope.launch {
@@ -114,6 +116,7 @@ class MultDnsttVpnService : VpnService() {
                         dns2,
                         ipv6Enabled,
                         mappedDns,
+                        connectTimeoutMs,
                     )
                 }
                 return START_NOT_STICKY
@@ -138,6 +141,7 @@ class MultDnsttVpnService : VpnService() {
         dns2: String,
         ipv6Enabled: Boolean,
         mappedDns: Boolean,
+        connectTimeoutMs: Int,
     ) {
         connectMutex.withLock {
             if (active) return
@@ -193,7 +197,14 @@ class MultDnsttVpnService : VpnService() {
                 EngineHolder.start(engineConfig, Protector())
                 LogRepository.local("info", "vpn", "Go engine started")
 
-                val configFile = writeHevConfig(socksPort, mtu, logLevel, ipv6Enabled, mappedDns)
+                val configFile = writeHevConfig(
+                    socksPort,
+                    mtu,
+                    logLevel,
+                    ipv6Enabled,
+                    mappedDns,
+                    connectTimeoutMs,
+                )
                 if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
                     error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
                 }
@@ -282,9 +293,11 @@ class MultDnsttVpnService : VpnService() {
         logLevel: String,
         ipv6Enabled: Boolean,
         mappedDns: Boolean,
+        connectTimeoutMs: Int,
     ): File {
         val hevLevel = if (logLevel in setOf("debug", "info", "warn", "error")) logLevel else "warn"
         val effectiveMtu = mtu.coerceIn(1280, 8500)
+        val hevConnectTimeout = connectTimeoutMs.coerceIn(10000, 310000)
         val yaml = buildString {
             appendLine("tunnel:")
             appendLine("  name: tun0")
@@ -308,9 +321,9 @@ class MultDnsttVpnService : VpnService() {
             }
             appendLine("misc:")
             appendLine("  task-stack-size: 86016")
-            // The SOCKS handshake budget in Go is 20 s; leave headroom so hev
-            // does not give up on a slow DNS tunnel first.
-            appendLine("  connect-timeout: 25000")
+            // Keep hev's handshake budget above the Go DNS/SSH setup timeout so
+            // it does not give up on a slow DNS tunnel first.
+            appendLine("  connect-timeout: $hevConnectTimeout")
             appendLine("  tcp-read-write-timeout: 300000")
             appendLine("  udp-read-write-timeout: 60000")
             appendLine("  max-session-count: 1024")

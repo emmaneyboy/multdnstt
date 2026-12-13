@@ -216,10 +216,11 @@ type ReconcileReport struct {
 	Message      string `json:"message"`
 }
 
-// UpdateConfig applies a new configuration. While running, only clones whose
-// fingerprint changed are restarted: unchanged clones and their sessions are
-// left completely untouched, new clones are started independently, removed
-// clones tear down only their own resources.
+// UpdateConfig applies a new configuration. While running, clones whose
+// per-clone fingerprint changed are restarted; a change to global transport
+// tuning (buffers, cipher, timeouts, polling) recycles every clone because
+// those values are only read when a session is built. New clones are started
+// independently and removed clones tear down only their own resources.
 func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	cfg, err := parseConfig(configJSON)
 	if err != nil {
@@ -242,10 +243,14 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	var toStop []*clone
 	var toStart []*clone
 	report := ReconcileReport{Running: true}
+	transportChanged := oldCfg.transportFingerprint() != cfg.transportFingerprint()
+	if transportChanged {
+		e.logs.infof("engine", "transport tuning changed; recycling all clones")
+	}
 
 	for _, cc := range cfg.Clones {
 		if existing, ok := old[cc.ID]; ok {
-			if existing.fingerprint == fingerprintClone(cc) {
+			if !transportChanged && existing.fingerprint == fingerprintClone(cc) {
 				newMap[cc.ID] = existing
 				report.Kept++
 				continue
@@ -516,6 +521,15 @@ func (e *Engine) pickClone(exclude map[string]bool) *clone {
 			return candidates[i].priority() < candidates[j].priority()
 		})
 		return candidates[0]
+	case StrategyAdaptive:
+		best := candidates[0]
+		bestScore := best.adaptiveScore()
+		for _, c := range candidates[1:] {
+			if score := c.adaptiveScore(); score < bestScore {
+				best, bestScore = c, score
+			}
+		}
+		return best
 	default:
 		ring := make([]*clone, 0, len(candidates)*2)
 		for _, c := range candidates {

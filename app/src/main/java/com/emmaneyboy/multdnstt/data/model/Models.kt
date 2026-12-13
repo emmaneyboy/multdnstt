@@ -68,7 +68,7 @@ data class ResolverEntry(
 data class AppSettings(
     /** system | light | dark */
     val themeMode: String = "system",
-    /** round_robin | least_conn | latency | failover */
+    /** round_robin | least_conn | latency | failover | adaptive */
     val strategy: String = "round_robin",
     val mtu: Int = 1500,
     val socksPort: Int = 10808,
@@ -96,6 +96,28 @@ data class AppSettings(
     val logLevel: String = "info",
     val maxConns: Int = 512,
     val autoReconnect: Boolean = true,
+    /** smux/KCP/socket send buffer, in KiB. */
+    val sendBufferKb: Int = 1024,
+    /** smux/KCP/socket receive buffer, in KiB. */
+    val recvBufferKb: Int = 4096,
+    /** Preferred SSH transport cipher: auto | chacha20-poly1305 | aes128-gcm | ... */
+    val cipher: String = "auto",
+    /**
+     * Requests stream compression. The bundled dnstt/SSH transport negotiates
+     * "none" only, so this is reserved for compatible servers and currently
+     * logged as unsupported instead of silently breaking the tunnel.
+     */
+    val compression: Boolean = false,
+    val tcpNoDelay: Boolean = true,
+    /** Consecutive failed reconnect attempts before a 60 s quarantine. 0 = unlimited. */
+    val maxReconnect: Int = 5,
+    val connectTimeoutSec: Int = 20,
+    /** Low-latency KCP profile (fast retransmit) instead of upstream compatibility mode. */
+    val kcpNoDelay: Boolean = false,
+    /** Initial idle downstream polling interval, in milliseconds. */
+    val dnsPollIntervalMs: Int = 500,
+    /** Upper bound for the exponential polling backoff, in milliseconds. */
+    val dnsMaxPollIntervalMs: Int = 10000,
     /** all | bypass | only */
     val splitMode: String = "all",
     val bypassPackages: List<String> = emptyList(),
@@ -185,10 +207,31 @@ enum class Strategy(val wire: String, val label: String, val description: String
     LEAST_CONN("least_conn", "Lowest load", "Prefer the healthy clone with the fewest active connections"),
     LATENCY("latency", "Latency weighted", "Prefer the clone with the lowest measured keep-alive RTT"),
     FAILOVER("failover", "Failover / priority", "Use the highest priority healthy clone, fail over on demand"),
+    ADAPTIVE(
+        "adaptive",
+        "Adaptive",
+        "Blend latency, active load, recent failures and clone weight; the best overall clone wins",
+    ),
     ;
 
     companion object {
         fun fromWire(value: String): Strategy = entries.firstOrNull { it.wire == value } ?: ROUND_ROBIN
+    }
+}
+
+/** SSH transport cipher preference. "Auto" lets the server choose. */
+enum class SshCipher(val wire: String, val label: String) {
+    AUTO("auto", "Auto"),
+    CHACHA20_POLY1305("chacha20-poly1305", "ChaCha20-Poly1305"),
+    AES128_GCM("aes128-gcm", "AES-128-GCM"),
+    AES256_GCM("aes256-gcm", "AES-256-GCM"),
+    AES128_CTR("aes128-ctr", "AES-128-CTR"),
+    AES192_CTR("aes192-ctr", "AES-192-CTR"),
+    AES256_CTR("aes256-ctr", "AES-256-CTR"),
+    ;
+
+    companion object {
+        fun fromWire(value: String): SshCipher = entries.firstOrNull { it.wire == value } ?: AUTO
     }
 }
 

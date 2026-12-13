@@ -18,6 +18,7 @@ const (
 	StrategyLeastConn  = "least_conn"
 	StrategyLatency    = "latency"
 	StrategyFailover   = "failover"
+	StrategyAdaptive   = "adaptive"
 )
 
 // ResolverConfig is one reusable DNS resolver assigned to a clone.
@@ -50,22 +51,51 @@ type CloneConfig struct {
 
 // Config is the complete engine configuration.
 type Config struct {
-	Strategy          string        `json:"strategy"`
-	SocksHost         string        `json:"socksHost"`
-	SocksPort         int           `json:"socksPort"`
-	UdpGwEnabled      bool          `json:"udpgwEnabled"`
-	UdpGwPort         int           `json:"udpgwPort"`
-	UdpGwRemote       string        `json:"udpgwRemote"`
-	StickyUDP         bool          `json:"stickyUdp"`
-	MappedDns         bool          `json:"mappedDns"`
-	KeepAliveSeconds  int           `json:"keepAliveSeconds"`
-	KeepAliveTarget   string        `json:"keepAliveTarget"`
-	UTLS              string        `json:"utls"` // default | none | uTLS distribution
-	MaxConns          int           `json:"maxConns"`
-	ConnectTimeoutSec int           `json:"connectTimeoutSec"`
-	AutoReconnect     bool          `json:"autoReconnect"`
-	LogLevel          string        `json:"logLevel"`
-	Clones            []CloneConfig `json:"clones"`
+	Strategy          string `json:"strategy"`
+	SocksHost         string `json:"socksHost"`
+	SocksPort         int    `json:"socksPort"`
+	UdpGwEnabled      bool   `json:"udpgwEnabled"`
+	UdpGwPort         int    `json:"udpgwPort"`
+	UdpGwRemote       string `json:"udpgwRemote"`
+	StickyUDP         bool   `json:"stickyUdp"`
+	MappedDns         bool   `json:"mappedDns"`
+	KeepAliveSeconds  int    `json:"keepAliveSeconds"`
+	KeepAliveTarget   string `json:"keepAliveTarget"`
+	UTLS              string `json:"utls"` // default | none | uTLS distribution
+	MaxConns          int    `json:"maxConns"`
+	ConnectTimeoutSec int    `json:"connectTimeoutSec"`
+	AutoReconnect     bool   `json:"autoReconnect"`
+	LogLevel          string `json:"logLevel"`
+
+	// Slow-DNS transport tuning.
+	SendBufferKB         int    `json:"sendBufferKb"`
+	RecvBufferKB         int    `json:"recvBufferKb"`
+	Cipher               string `json:"cipher"`      // auto | chacha20-poly1305 | aes128-gcm | ...
+	Compression          bool   `json:"compression"` // reserved: SSH zlib is not negotiated by the bundled client
+	TCPNoDelay           bool   `json:"tcpNoDelay"`
+	MaxReconnect         int    `json:"maxReconnect"` // consecutive failures before quarantine; 0 = unlimited
+	KCPNoDelay           bool   `json:"kcpNoDelay"`
+	DNSPollIntervalMs    int    `json:"dnsPollIntervalMs"`
+	DNSMaxPollIntervalMs int    `json:"dnsMaxPollIntervalMs"`
+
+	Clones []CloneConfig `json:"clones"`
+}
+
+// defaultConfig returns the values used when a field is absent from the JSON
+// document. Boolean options that default to true cannot be represented by the
+// zero value, so they are seeded before Unmarshal instead of in applyDefaults.
+func defaultConfig() Config {
+	return Config{
+		SendBufferKB:         1024,
+		RecvBufferKB:         4096,
+		Cipher:               "auto",
+		TCPNoDelay:           true,
+		MaxReconnect:         quarantineAfter,
+		ConnectTimeoutSec:    20,
+		KCPNoDelay:           false,
+		DNSPollIntervalMs:    500,
+		DNSMaxPollIntervalMs: 10000,
+	}
 }
 
 func (c *Config) applyDefaults() {
@@ -96,6 +126,35 @@ func (c *Config) applyDefaults() {
 	if c.ConnectTimeoutSec <= 0 {
 		c.ConnectTimeoutSec = 20
 	}
+	c.ConnectTimeoutSec = clampInt(c.ConnectTimeoutSec, 5, 300)
+
+	if c.SendBufferKB <= 0 {
+		c.SendBufferKB = 1024
+	}
+	if c.RecvBufferKB <= 0 {
+		c.RecvBufferKB = 4096
+	}
+	c.SendBufferKB = clampInt(c.SendBufferKB, 32, 8192)
+	c.RecvBufferKB = clampInt(c.RecvBufferKB, 32, 8192)
+	c.Cipher = normalizeSSHCipher(c.Cipher)
+	if c.MaxReconnect < 0 {
+		c.MaxReconnect = 0
+	}
+	if c.MaxReconnect > 1000 {
+		c.MaxReconnect = 1000
+	}
+	if c.DNSPollIntervalMs <= 0 {
+		c.DNSPollIntervalMs = 500
+	}
+	c.DNSPollIntervalMs = clampInt(c.DNSPollIntervalMs, 100, 5000)
+	if c.DNSMaxPollIntervalMs <= 0 {
+		c.DNSMaxPollIntervalMs = 10000
+	}
+	if c.DNSMaxPollIntervalMs < c.DNSPollIntervalMs {
+		c.DNSMaxPollIntervalMs = c.DNSPollIntervalMs
+	}
+	c.DNSMaxPollIntervalMs = clampInt(c.DNSMaxPollIntervalMs, c.DNSPollIntervalMs, 60000)
+
 	c.Strategy = normalizeStrategy(c.Strategy)
 	c.LogLevel = normalizeLevel(c.LogLevel)
 	for i := range c.Clones {
@@ -190,9 +249,76 @@ func normalizeStrategy(s string) string {
 		return StrategyLatency
 	case StrategyFailover, "priority":
 		return StrategyFailover
+	case StrategyAdaptive, "smart", "auto":
+		return StrategyAdaptive
 	default:
 		return StrategyRoundRobin
 	}
+}
+
+func clampInt(value, min, max int) int {
+	if value < min {
+		return min
+	}
+	if value > max {
+		return max
+	}
+	return value
+}
+
+// normalizeSSHCipher maps the UI wire value to the short name used in the
+// engine config. Unknown values fall back to auto-selection so a stale setting
+// can never break the SSH handshake.
+func normalizeSSHCipher(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "chacha20-poly1305", "chacha20poly1305", "chacha20-poly1305@openssh.com":
+		return "chacha20-poly1305"
+	case "aes128-gcm", "aes-128-gcm", "aes128-gcm@openssh.com":
+		return "aes128-gcm"
+	case "aes256-gcm", "aes-256-gcm", "aes256-gcm@openssh.com":
+		return "aes256-gcm"
+	case "aes128-ctr", "aes-128-ctr":
+		return "aes128-ctr"
+	case "aes192-ctr", "aes-192-ctr":
+		return "aes192-ctr"
+	case "aes256-ctr", "aes-256-ctr":
+		return "aes256-ctr"
+	default:
+		return "auto"
+	}
+}
+
+func (c Config) sendBufferBytes() int { return c.SendBufferKB * 1024 }
+func (c Config) recvBufferBytes() int { return c.RecvBufferKB * 1024 }
+
+// transportFingerprint covers global options that are only read when a clone
+// establishes a new session. When any of them changes, running clones must be
+// recycled so the new transport tuning takes effect.
+func (c Config) transportFingerprint() string {
+	payload := struct {
+		SendBufferKB         int
+		RecvBufferKB         int
+		Cipher               string
+		TCPNoDelay           bool
+		ConnectTimeoutSec    int
+		KCPNoDelay           bool
+		DNSPollIntervalMs    int
+		DNSMaxPollIntervalMs int
+		UTLS                 string
+	}{
+		SendBufferKB:         c.SendBufferKB,
+		RecvBufferKB:         c.RecvBufferKB,
+		Cipher:               c.Cipher,
+		TCPNoDelay:           c.TCPNoDelay,
+		ConnectTimeoutSec:    c.ConnectTimeoutSec,
+		KCPNoDelay:           c.KCPNoDelay,
+		DNSPollIntervalMs:    c.DNSPollIntervalMs,
+		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
+		UTLS:                 c.UTLS,
+	}
+	data, _ := json.Marshal(payload)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func normalizeLevel(level string) string {
@@ -209,7 +335,7 @@ func normalizeLevel(level string) string {
 }
 
 func parseConfig(raw string) (Config, error) {
-	var cfg Config
+	cfg := defaultConfig()
 	if strings.TrimSpace(raw) == "" {
 		return cfg, errors.New("empty configuration")
 	}

@@ -33,6 +33,7 @@ const (
 	quarantineDuration = 60 * time.Second
 	minProbeInterval   = 10 * time.Second
 	dialTimeout        = 20 * time.Second
+	sshHandshakeGrace  = 5 * time.Second
 )
 
 var (
@@ -86,7 +87,8 @@ type clone struct {
 	lastRx     int64
 	lastSample time.Time
 
-	notify chan struct{}
+	compressionNotice sync.Once
+	notify            chan struct{}
 }
 
 func newClone(e *Engine, parent context.Context, cfg CloneConfig) *clone {
@@ -102,6 +104,14 @@ func newClone(e *Engine, parent context.Context, cfg CloneConfig) *clone {
 		state:       initial,
 		notify:      make(chan struct{}, 1),
 	}
+}
+
+func (c *clone) connectTimeout() time.Duration {
+	seconds := c.engine.config().ConnectTimeoutSec
+	if seconds <= 0 {
+		return dialTimeout
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func (c *clone) start() {
@@ -158,17 +168,21 @@ func (c *clone) supervise() {
 
 		c.setState(StateConnecting, "")
 		c.logf("info", "bringing up dnstt + ssh transport")
-		sess, err := c.connect(c.ctx)
+		connectCtx, cancel := context.WithTimeout(c.ctx, c.connectTimeout())
+		sess, err := c.connect(connectCtx)
+		cancel()
 		if err != nil {
 			if c.ctx.Err() != nil {
 				c.setState(StateStopped, "")
 				return
 			}
 			failures := c.fail(err)
-			c.logf("warn", "connect failed (%d/%d): %v", failures, quarantineAfter, err)
-			if failures >= quarantineAfter {
+			limit := c.engine.config().MaxReconnect
+			c.logf("warn", "connect failed (%d%s): %v", failures, reconnectLimitLabel(limit), err)
+			if limit > 0 && failures >= limit {
 				c.setState(StateQuarantined, err.Error())
-				c.logf("warn", "clone quarantined for %s; other clones keep serving traffic", quarantineDuration)
+				c.logf("warn", "clone quarantined for %s after %d failed attempts; other clones keep serving traffic", quarantineDuration, failures)
+				c.resetFailures()
 				if !c.sleep(quarantineDuration) {
 					return
 				}
@@ -272,6 +286,11 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 	logf := func(level, format string, args ...any) {
 		c.logf(level, "dnstt: "+format, args...)
 	}
+	if cfg.Compression {
+		c.compressionNotice.Do(func() {
+			c.logf("warn", "compression is enabled in settings but the dnstt/SSH transport negotiates no stream compression; continuing uncompressed")
+		})
+	}
 	tunnel, err := dnsttclient.Dial(ctx, dnsttclient.Options{
 		Domain:       c.cfg.Domain,
 		PublicKey:    c.cfg.PublicKey,
@@ -282,8 +301,15 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		// The app package is excluded from the VPN, so host-name resolution
 		// may use the Android system resolver. The resolver sockets and the
 		// DoH/DoT TCP sockets are still protected by Control.
-		Resolver: nil,
-		Logf:     logf,
+		Resolver:           nil,
+		Logf:               logf,
+		SendBufferBytes:    cfg.sendBufferBytes(),
+		RecvBufferBytes:    cfg.recvBufferBytes(),
+		TCPNoDelay:         cfg.TCPNoDelay,
+		KCPNoDelay:         cfg.KCPNoDelay,
+		ConnectTimeout:     c.connectTimeout(),
+		DNSPollInterval:    time.Duration(cfg.DNSPollIntervalMs) * time.Millisecond,
+		DNSMaxPollInterval: time.Duration(cfg.DNSMaxPollIntervalMs) * time.Millisecond,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("dnstt %s via %q: %w", resolver.Type, resolver.Name, err)
@@ -327,8 +353,12 @@ func (c *clone) handshakeSSH(ctx context.Context, stream net.Conn) (*ssh.Client,
 		// intentionally relaxed here. Pin keys in production deployments.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 	}
+	if ciphers := sshCipherPreference(c.engine.config().Cipher); len(ciphers) > 0 {
+		sshCfg.Ciphers = ciphers
+	}
 
-	_ = stream.SetDeadline(time.Now().Add(30 * time.Second))
+	timeout := c.connectTimeout()
+	_ = stream.SetDeadline(time.Now().Add(timeout))
 	type result struct {
 		client *ssh.Client
 		err    error
@@ -347,7 +377,7 @@ func (c *clone) handshakeSSH(ctx context.Context, stream net.Conn) (*ssh.Client,
 	case <-ctx.Done():
 		_ = stream.Close()
 		return nil, ctx.Err()
-	case <-time.After(35 * time.Second):
+	case <-time.After(timeout + sshHandshakeGrace):
 		_ = stream.Close()
 		return nil, errors.New("ssh handshake timed out")
 	case r := <-ch:
@@ -424,7 +454,7 @@ func (c *clone) dialRaw(ctx context.Context, addr string) (net.Conn, error) {
 	case <-ctx.Done():
 		go drainDial(ch)
 		return nil, ctx.Err()
-	case <-time.After(dialTimeout):
+	case <-time.After(c.connectTimeout()):
 		go drainDial(ch)
 		return nil, errDialTimeout
 	}
@@ -492,6 +522,76 @@ func (c *clone) noteFailure(err error) {
 	if n >= 3 {
 		c.triggerReconnect()
 	}
+}
+
+func (c *clone) resetFailures() {
+	c.mu.Lock()
+	c.failures = 0
+	c.softFailures = 0
+	c.mu.Unlock()
+}
+
+func reconnectLimitLabel(limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("/%d", limit)
+}
+
+func sshCipherPreference(cipher string) []string {
+	var preferred string
+	switch cipher {
+	case "chacha20-poly1305":
+		preferred = ssh.CipherChaCha20Poly1305
+	case "aes128-gcm":
+		preferred = ssh.CipherAES128GCM
+	case "aes256-gcm":
+		preferred = ssh.CipherAES256GCM
+	case "aes128-ctr":
+		preferred = ssh.CipherAES128CTR
+	case "aes192-ctr":
+		preferred = ssh.CipherAES192CTR
+	case "aes256-ctr":
+		preferred = ssh.CipherAES256CTR
+	default:
+		return nil
+	}
+	supported := ssh.SupportedAlgorithms().Ciphers
+	out := make([]string, 0, len(supported)+1)
+	out = append(out, preferred)
+	for _, candidate := range supported {
+		if candidate != preferred {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// adaptiveScore blends measured latency, active load, recent failures and the
+// configured weight. Lower is better. An unmeasured clone is treated as a
+// mid-latency candidate so it is probed without being preferred over a known
+// healthy clone.
+func (c *clone) adaptiveScore() int64 {
+	c.mu.RLock()
+	latency := c.latencyMs
+	failures := c.failures
+	softFailures := c.softFailures
+	priority := c.cfg.Priority
+	weight := c.cfg.Weight
+	c.mu.RUnlock()
+
+	if latency <= 0 {
+		latency = 500
+	}
+	if weight < 1 {
+		weight = 1
+	}
+	score := latency + c.activeLoad()*250
+	score += int64(failures) * 2000
+	score += int64(softFailures) * 1000
+	score += int64(priority) * 50
+	score = score * 10 / int64(weight)
+	return score
 }
 
 func (c *clone) triggerReconnect() {

@@ -138,6 +138,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dns2 = snapshot.settings.dns2.trim(),
             ipv6Enabled = snapshot.settings.ipv6Enabled,
             mappedDns = snapshot.settings.mappedDns,
+            // hev must outlast the Go DNS/SSH setup budget, otherwise it gives
+            // up on a slow tunnel before the engine finishes connecting.
+            connectTimeoutMs = (snapshot.settings.connectTimeoutSec.coerceIn(5, 300) + 5) * 1000,
         )
     }
 

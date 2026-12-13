@@ -51,6 +51,15 @@ data class EngineConfig(
     val connectTimeoutSec: Int = 20,
     val autoReconnect: Boolean = true,
     val logLevel: String = "info",
+    val sendBufferKb: Int = 1024,
+    val recvBufferKb: Int = 4096,
+    val cipher: String = "auto",
+    val compression: Boolean = false,
+    val tcpNoDelay: Boolean = true,
+    val maxReconnect: Int = 5,
+    val kcpNoDelay: Boolean = false,
+    val dnsPollIntervalMs: Int = 500,
+    val dnsMaxPollIntervalMs: Int = 10000,
     val clones: List<EngineClone> = emptyList(),
 )
 

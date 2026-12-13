@@ -89,8 +89,11 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
    * different fingerprint → stop only that clone, start a replacement;
    * absent from new config → stop only that clone;
    * new id → start a new clone.
-4. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
-5. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).
+4. Compare the global transport fingerprint (buffers, SSH cipher, TCP_NODELAY,
+   KCP mode, connect timeout, DNS polling, uTLS). A change recycles every clone
+   because these values are read when a session is built.
+5. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
+6. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).
 
 Profile edits propagate automatically because resolved clones change
 fingerprints; untouched clones stay connected.
@@ -103,6 +106,7 @@ fingerprints; untouched clones stay connected.
 | least_conn | Minimum `activeConns` |
 | latency | Minimum `latency + activeConns*10` (unmeasured = 500 ms + load) |
 | failover | Minimum `priority`, then latency, then load |
+| adaptive | Blends latency, active load, failure counters, priority and weight |
 
 TCP connect attempts up to three distinct clones before failing. UDP uses a
 dedicated sticky pin (`udpgwManager.pinned`) and re-pins when the pin is not

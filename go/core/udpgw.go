@@ -116,6 +116,16 @@ func (m *udpgwManager) acceptLoop() {
 			}
 			continue
 		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			cfg := m.eng.config()
+			_ = tc.SetNoDelay(cfg.TCPNoDelay)
+			if cfg.SendBufferKB > 0 {
+				_ = tc.SetWriteBuffer(cfg.sendBufferBytes())
+			}
+			if cfg.RecvBufferKB > 0 {
+				_ = tc.SetReadBuffer(cfg.recvBufferBytes())
+			}
+		}
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
@@ -133,7 +143,11 @@ func (m *udpgwManager) proxyLocal(conn net.Conn) {
 		return
 	}
 	cfg := m.eng.config()
-	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if seconds := cfg.ConnectTimeoutSec; seconds > 0 {
+		timeout = time.Duration(seconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, timeout)
 	defer cancel()
 	remote, err := c.dialRaw(ctx, cfg.UdpGwRemote)
 	if err != nil {
@@ -245,7 +259,11 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	dialTimeout := 25 * time.Second
+	if seconds := cfg.ConnectTimeoutSec; seconds > 0 {
+		dialTimeout = time.Duration(seconds) * time.Second
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	conn, err := c.dialRaw(dialCtx, cfg.UdpGwRemote)
 	cancel()
 	if err != nil {

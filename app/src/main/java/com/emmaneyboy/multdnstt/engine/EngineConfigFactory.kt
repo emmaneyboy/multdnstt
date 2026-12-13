@@ -4,6 +4,7 @@ import com.emmaneyboy.multdnstt.data.model.AppState
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
+import com.emmaneyboy.multdnstt.data.model.SshCipher
 import kotlinx.serialization.json.Json
 
 /**
@@ -88,8 +89,18 @@ object EngineConfigFactory {
             keepAliveTarget = s.keepAliveTarget.ifBlank { "1.1.1.1:443" },
             utls = s.utls.ifBlank { "default" },
             maxConns = s.maxConns.coerceIn(16, 4096),
+            connectTimeoutSec = s.connectTimeoutSec.coerceIn(5, 300),
             autoReconnect = s.autoReconnect,
             logLevel = s.logLevel,
+            sendBufferKb = s.sendBufferKb.coerceIn(32, 8192),
+            recvBufferKb = s.recvBufferKb.coerceIn(32, 8192),
+            cipher = SshCipher.fromWire(s.cipher).wire,
+            compression = s.compression,
+            tcpNoDelay = s.tcpNoDelay,
+            maxReconnect = s.maxReconnect.coerceIn(0, 1000),
+            kcpNoDelay = s.kcpNoDelay,
+            dnsPollIntervalMs = s.dnsPollIntervalMs.coerceIn(100, 5000),
+            dnsMaxPollIntervalMs = s.dnsMaxPollIntervalMs.coerceIn(1000, 60000),
             clones = resolved.map { r ->
                 EngineClone(
                     id = r.spec.id,

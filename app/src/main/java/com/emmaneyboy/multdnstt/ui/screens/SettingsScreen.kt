@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
 import com.emmaneyboy.multdnstt.data.model.SplitMode
+import com.emmaneyboy.multdnstt.data.model.SshCipher
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
 import com.emmaneyboy.multdnstt.ui.MainViewModel
@@ -63,6 +64,36 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     val draftDirty = draft != settings
     val dnsDirty = draft.dns1.trim() != settings.dns1 || draft.dns2.trim() != settings.dns2
     val tunnelDirty = draft.copy(dns1 = settings.dns1, dns2 = settings.dns2) != settings
+    // Shared by the Tunnel and Transport cards: both persist the same engine
+    // settings, so either Apply button saves the complete transport section.
+    val applyTransport: () -> Unit = {
+        vm.updateSettings { current ->
+            current.copy(
+                mtu = draft.mtu,
+                socksPort = draft.socksPort,
+                udpgwEnabled = draft.udpgwEnabled,
+                udpgwPort = draft.udpgwPort,
+                stickyUdp = draft.stickyUdp,
+                mappedDns = draft.mappedDns,
+                ipv6Enabled = draft.ipv6Enabled,
+                keepAliveSeconds = draft.keepAliveSeconds,
+                keepAliveTarget = draft.keepAliveTarget,
+                utls = draft.utls,
+                maxConns = draft.maxConns,
+                autoReconnect = draft.autoReconnect,
+                sendBufferKb = draft.sendBufferKb,
+                recvBufferKb = draft.recvBufferKb,
+                cipher = draft.cipher,
+                compression = draft.compression,
+                tcpNoDelay = draft.tcpNoDelay,
+                maxReconnect = draft.maxReconnect,
+                connectTimeoutSec = draft.connectTimeoutSec,
+                kcpNoDelay = draft.kcpNoDelay,
+                dnsPollIntervalMs = draft.dnsPollIntervalMs,
+                dnsMaxPollIntervalMs = draft.dnsMaxPollIntervalMs,
+            )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -208,24 +239,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     onSelect = { value -> vm.updateSettings { it.copy(logLevel = value) } },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = {
-                        vm.updateSettings { current ->
-                            current.copy(
-                                mtu = draft.mtu,
-                                socksPort = draft.socksPort,
-                                udpgwEnabled = draft.udpgwEnabled,
-                                udpgwPort = draft.udpgwPort,
-                                stickyUdp = draft.stickyUdp,
-                                mappedDns = draft.mappedDns,
-                                ipv6Enabled = draft.ipv6Enabled,
-                                keepAliveSeconds = draft.keepAliveSeconds,
-                                keepAliveTarget = draft.keepAliveTarget,
-                                utls = draft.utls,
-                                maxConns = draft.maxConns,
-                                autoReconnect = draft.autoReconnect,
-                            )
-                        }
-                    }) { Text("Apply") }
+                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
                     OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
                 }
                 Text(
@@ -233,6 +247,113 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Transport & performance",
+                subtitle = "Slow-DNS tuning. Applied when clones reconnect; most transport changes recycle them on Apply.",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Send buffer (KiB)",
+                        draft.sendBufferKb,
+                        { draft = draft.copy(sendBufferKb = it) },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Receive buffer (KiB)",
+                        draft.recvBufferKb,
+                        { draft = draft.copy(recvBufferKb = it) },
+                        Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "Send/receive buffers size the smux stream window, KCP window and outbound socket buffers. " +
+                        "1024/4096 KiB preserves the previous engine defaults; lower them on constrained devices " +
+                        "or raise them on high-RTT links.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("SSH cipher", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = SshCipher.entries.map { it.wire to it.label },
+                    selected = SshCipher.fromWire(draft.cipher).wire,
+                    onSelect = { draft = draft.copy(cipher = it) },
+                )
+                Text(
+                    "Selects the SSH transport cipher (the dnstt Noise layer itself is fixed to ChaCha20-Poly1305). " +
+                        "The choice is preferred first and the remaining supported ciphers act as fallbacks, so an " +
+                        "unsupported choice cannot break the handshake. ChaCha20-Poly1305 is usually fastest on mobile " +
+                        "CPUs without AES acceleration.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                LabeledSwitch(
+                    title = "TCP_NODELAY",
+                    subtitle = "Disable Nagle on SOCKS and DoT/DoH sockets for lower interactive latency.",
+                    checked = draft.tcpNoDelay,
+                    onCheckedChange = { draft = draft.copy(tcpNoDelay = it) },
+                )
+                LabeledSwitch(
+                    title = "KCP low-latency mode",
+                    subtitle = "Fast retransmit (nodelay=1, 10 ms interval, resend=2). Better loss recovery on slow DNS links; slightly more overhead.",
+                    checked = draft.kcpNoDelay,
+                    onCheckedChange = { draft = draft.copy(kcpNoDelay = it) },
+                )
+                LabeledSwitch(
+                    title = "Stream compression (experimental)",
+                    subtitle = "Requests DEFLATE on the SSH stream. Standard dnstt/sshd negotiates 'none', so the engine logs this as unsupported and continues uncompressed.",
+                    checked = draft.compression,
+                    onCheckedChange = { draft = draft.copy(compression = it) },
+                )
+                HorizontalDivider()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Connect timeout (s)",
+                        draft.connectTimeoutSec,
+                        { draft = draft.copy(connectTimeoutSec = it) },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Max reconnects",
+                        draft.maxReconnect,
+                        { draft = draft.copy(maxReconnect = it) },
+                        Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "Connect timeout bounds DNS/SSH setup and the matching hev tunnel budget. Max reconnects is the " +
+                        "number of consecutive failed attempts before a 60 s quarantine; 0 retries forever.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "DNS poll start (ms)",
+                        draft.dnsPollIntervalMs,
+                        { draft = draft.copy(dnsPollIntervalMs = it) },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "DNS poll max (ms)",
+                        draft.dnsMaxPollIntervalMs,
+                        { draft = draft.copy(dnsMaxPollIntervalMs = it) },
+                        Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "Polling keeps a downstream DNS query in flight while the tunnel is idle. A short start interval " +
+                        "improves responsiveness; the maximum caps background polling.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
+                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
+                }
             }
         }
 
@@ -319,7 +440,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     Text("Restore default settings")
                 }
                 Text(
-                    "Resets MTU, ports, strategy, keep-alive, split selection and log level. Profiles, resolvers and clones are kept.",
+                    "Resets theme, MTU, ports, strategy, keep-alive, transport tuning, split selection and log level. Profiles, resolvers and clones are kept.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

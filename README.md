@@ -276,6 +276,8 @@ in all/bypass modes (`addDisallowedApplication(packageName)`); only mode uses
 * **Lowest load** — fewest active connections.
 * **Latency weighted** — lowest keep-alive RTT + connection bias.
 * **Failover / priority** — lowest priority value first.
+* **Adaptive** — blends latency, active load, recent failures, priority and
+  weight; the lowest score wins and the choice re-evaluates on every pick.
 
 New connections only use healthy clones; degraded clones are used as a last
 resort. TCP setup retries up to three distinct clones before reporting failure.
@@ -297,12 +299,20 @@ Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
 level, pause/resume, clear, copy or export via the share sheet.
 
 ### Settings
-Theme (system/light/dark), strategy, MTU, SOCKS port, health probe interval
-and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6 routing (default off),
-UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage (uTLS or standard Go TLS),
-max connections, log level, automatic reconnect, battery
-helpers, profile export/import, reset traffic, live logs, and **Restore default
-settings** (confirmation dialog; profiles, resolvers and clones are preserved).
+Theme (system/light/dark), strategy (including **adaptive**), MTU, SOCKS port,
+health probe interval and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6
+routing (default off), UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage
+(uTLS or standard Go TLS), max connections, log level, automatic reconnect,
+battery helpers, profile export/import, reset traffic, live logs, and **Restore
+default settings** (confirmation dialog; profiles, resolvers and clones are
+preserved).
+
+**Transport & performance** exposes slow-DNS tuning: send/receive buffers
+(smux stream window + KCP window + socket buffers), preferred SSH cipher
+(auto, ChaCha20-Poly1305, AES-GCM/CTR), experimental compression, TCP_NODELAY,
+KCP low-latency mode, connect timeout, max reconnect attempts before quarantine,
+and the initial / maximum DNS polling intervals. Changes recycle clones on Apply
+because they are applied when a new DNS/SSH session is built.
 
 ---
 
@@ -320,8 +330,8 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
   all channels of that clone, and a dead transport is recycled without touching
   other clones.
 * **SOCKS5** is implemented in-process (RFC 1928): no-auth greeting, CONNECT and
-  UDP ASSOCIATE, bounded worker pool (`MaxConns`), `TCP_NODELAY`, pipe
-  half-close and byte accounting per clone.
+  UDP ASSOCIATE, bounded worker pool (`MaxConns`), configurable `TCP_NODELAY`,
+  pipe half-close and byte accounting per clone.
 * **udpgw** implements the badvpn wire format:
   `uint16 LE length | flags(1) | conid(2 LE) | addr(4+2 or 16+2) | payload`,
   with keepalive frames (`flags=1`, `conid=0`) every 8 s (badvpn drops idle
@@ -329,6 +339,16 @@ settings** (confirmation dialog; profiles, resolvers and clones are preserved).
   returned only to the SOCKS UDP association that owns the flow, because hev
   opens one UDP association per flow. Stickiness is enforced by the manager;
   when the pinned clone becomes unhealthy the next datagram re-pins.
+* **Transport tuning** is applied when a session is built: send/receive buffers
+  size the smux stream window, KCP window and socket buffers; the SSH cipher is
+  offered as an ordered preference (with fallbacks); `TCP_NODELAY`, the KCP
+  low-latency profile, connect timeout and DNS poll start/max are configurable.
+  A global transport fingerprint forces a full clone recycle when one of these
+  values changes.
+* **Compression** is persisted as an experimental setting. The bundled
+  `golang.org/x/crypto/ssh` client only negotiates `none`, so the engine logs
+  that compression was requested but continues uncompressed rather than
+  breaking compatibility with standard dnstt/sshd servers.
 * **Telemetry** is computed inside Go (byte counters + BPS) and polled as JSON;
   the UI is throttled to 800 ms and log buffers are capped.
 * **Reconcile** hashes each fully resolved clone config. `UpdateConfig` starts,

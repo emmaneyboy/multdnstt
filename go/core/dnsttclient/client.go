@@ -69,6 +69,27 @@ type Options struct {
 
 	// Logf receives transport logs. Optional.
 	Logf LogFunc
+
+	// SendBufferBytes / RecvBufferBytes tune the smux stream window, the KCP
+	// window and the underlying socket buffers. Zero keeps the engine
+	// defaults.
+	SendBufferBytes int
+	RecvBufferBytes int
+
+	// TCPNoDelay disables Nagle on DoT/DoH sockets.
+	TCPNoDelay bool
+
+	// KCPNoDelay selects the low-latency KCP profile (fast retransmit) instead
+	// of the upstream compatibility profile.
+	KCPNoDelay bool
+
+	// ConnectTimeout bounds the Noise handshake and therefore the whole dial.
+	ConnectTimeout time.Duration
+
+	// DNSPollInterval / DNSMaxPollInterval tune the idle downstream polling
+	// schedule. Zero keeps the upstream values.
+	DNSPollInterval    time.Duration
+	DNSMaxPollInterval time.Duration
 }
 
 // Tunnel is one live dnstt KCP/Noise/smux session.
@@ -124,7 +145,8 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 		return nil, fmt.Errorf("utls: %w", err)
 	}
 
-	dialer := &net.Dialer{Control: opts.Control}
+	control := chainSocketControl(opts.Control, opts)
+	dialer := &net.Dialer{Control: control}
 	if opts.Resolver != nil {
 		dialer.Resolver = opts.Resolver
 	}
@@ -141,11 +163,12 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 			return nil, err
 		}
 		var lc net.ListenConfig
-		lc.Control = opts.Control
+		lc.Control = control
 		pc, err := lc.ListenPacket(ctx, "udp", ":0")
 		if err != nil {
 			return nil, fmt.Errorf("open udp resolver socket: %w", err)
 		}
+		tuneUDPBuffers(pc, opts)
 		transport = pc
 		remoteAddr = addr
 
@@ -185,7 +208,7 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 		return nil, fmt.Errorf("unsupported resolver type %q", opts.ResolverType)
 	}
 
-	dnsConn := NewDNSPacketConn(transport, remoteAddr, domain, opts.Logf)
+	dnsConn := NewDNSPacketConn(transport, remoteAddr, domain, opts.Logf, opts.DNSPollInterval, opts.DNSMaxPollInterval)
 
 	mtu := dnsNameCapacity(domain) - 8 - 1 - numPadding - 1 // clientid + padding length prefix + padding + data length prefix
 	if mtu < 80 {
@@ -202,19 +225,26 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	conn.SetStreamMode(true)
 	// Disable the dynamic congestion window (limit only by the maximum of
 	// local and remote static windows).
-	conn.SetNoDelay(
-		0, // default nodelay
-		0, // default interval
-		0, // default resend
-		1, // nc=1 => congestion window off
-	)
-	conn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
+	if opts.KCPNoDelay {
+		// Low-latency profile: flush every 10 ms and retransmit after two
+		// missed ACKs. This recovers much faster on lossy mobile links.
+		conn.SetNoDelay(1, 10, 2, 1)
+	} else {
+		// Upstream dnstt compatibility profile.
+		conn.SetNoDelay(0, 0, 0, 1)
+	}
+	sndWindow, rcvWindow := kcpWindow(opts.SendBufferBytes), kcpWindow(opts.RecvBufferBytes)
+	conn.SetWindowSize(sndWindow, rcvWindow)
 	if ok := conn.SetMtu(mtu); !ok {
 		_ = conn.Close()
 		_ = dnsConn.Close()
 		return nil, fmt.Errorf("kcp rejected MTU %d", mtu)
 	}
-	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	connectTimeout := opts.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = handshakeTimeout
+	}
+	_ = conn.SetDeadline(time.Now().Add(connectTimeout))
 
 	handshakeDone := make(chan struct{})
 	go func() {
@@ -241,7 +271,9 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	smuxConfig := smux.DefaultConfig()
 	smuxConfig.Version = 2
 	smuxConfig.KeepAliveTimeout = idleTimeout
-	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // upstream default is 65536
+	sendBuffer, recvBuffer := smuxBuffers(opts.SendBufferBytes, opts.RecvBufferBytes)
+	smuxConfig.MaxStreamBuffer = sendBuffer
+	smuxConfig.MaxReceiveBuffer = recvBuffer
 	sess, err := smux.Client(rw, smuxConfig)
 	close(handshakeDone)
 	if err != nil {
@@ -310,6 +342,88 @@ func resolveUTLS(spec string) (id *utls.ClientHelloID, err error) {
 		return nil, nil
 	}
 	return sampleUTLSDistribution(spec)
+}
+
+// chainSocketControl composes the VpnService protect callback with optional
+// TCP_NODELAY and send/receive buffer tuning. Options are applied at socket
+// creation so they also cover uTLS, DoT and HTTP/2 sockets.
+func chainSocketControl(base func(network, address string, c syscall.RawConn) error, opts Options) func(network, address string, c syscall.RawConn) error {
+	return func(network, address string, c syscall.RawConn) error {
+		if base != nil {
+			if err := base(network, address, c); err != nil {
+				return err
+			}
+		}
+		if c == nil {
+			return nil
+		}
+		return c.Control(func(fd uintptr) {
+			if strings.HasPrefix(network, "tcp") && opts.TCPNoDelay {
+				_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_NODELAY, 1)
+			}
+			if opts.SendBufferBytes > 0 {
+				_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, opts.SendBufferBytes)
+			}
+			if opts.RecvBufferBytes > 0 {
+				_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, opts.RecvBufferBytes)
+			}
+		})
+	}
+}
+
+func tuneUDPBuffers(pc net.PacketConn, opts Options) {
+	type bufferSetter interface {
+		SetReadBuffer(int) error
+		SetWriteBuffer(int) error
+	}
+	if conn, ok := pc.(bufferSetter); ok {
+		if opts.RecvBufferBytes > 0 {
+			_ = conn.SetReadBuffer(opts.RecvBufferBytes)
+		}
+		if opts.SendBufferBytes > 0 {
+			_ = conn.SetWriteBuffer(opts.SendBufferBytes)
+		}
+	}
+}
+
+// kcpWindow converts a buffer budget into KCP segments. KCP only needs enough
+// segments to cover the bandwidth-delay product of a DNS tunnel.
+func kcpWindow(bytes int) int {
+	window := turbotunnel.QueueSize / 2
+	if bytes > 0 {
+		window = bytes / 8192
+	}
+	if window < turbotunnel.QueueSize/2 {
+		window = turbotunnel.QueueSize / 2
+	}
+	if window > 512 {
+		window = 512
+	}
+	return window
+}
+
+func smuxBuffers(sendBytes, recvBytes int) (int, int) {
+	send := sendBytes
+	if send <= 0 {
+		send = 1 * 1024 * 1024
+	}
+	if send < 16*1024 {
+		send = 16 * 1024
+	}
+	recv := recvBytes
+	if recv <= 0 {
+		recv = 4 * 1024 * 1024
+	}
+	if recv < send {
+		recv = send
+	}
+	if recv > 32*1024*1024 {
+		recv = 32 * 1024 * 1024
+	}
+	if send > recv {
+		send = recv
+	}
+	return send, recv
 }
 
 func resolveUDPAddr(ctx context.Context, r *net.Resolver, raw string) (*net.UDPAddr, error) {

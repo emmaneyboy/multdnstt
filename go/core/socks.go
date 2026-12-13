@@ -71,6 +71,12 @@ func newSocksServer(e *Engine) (*socksServer, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	if cfg.RecvBufferKB > 0 {
+		_ = udpConn.SetReadBuffer(cfg.recvBufferBytes())
+	}
+	if cfg.SendBufferKB > 0 {
+		_ = udpConn.SetWriteBuffer(cfg.sendBufferBytes())
+	}
 	max := cfg.MaxConns
 	if max <= 0 {
 		max = 256
@@ -120,7 +126,14 @@ func (s *socksServer) acceptLoop() {
 			continue
 		}
 		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.SetNoDelay(true)
+			cfg := s.eng.config()
+			_ = tc.SetNoDelay(cfg.TCPNoDelay)
+			if cfg.SendBufferKB > 0 {
+				_ = tc.SetWriteBuffer(cfg.sendBufferBytes())
+			}
+			if cfg.RecvBufferKB > 0 {
+				_ = tc.SetReadBuffer(cfg.recvBufferBytes())
+			}
 		}
 		// Acquire the worker slot off the accept path: blocking here would
 		// stall the listener and, with it, every new SOCKS handshake while
@@ -264,7 +277,11 @@ func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error 
 	// Negotiation is already done; the dial may legitimately take longer than
 	// the handshake budget on a DNS tunnel, so clear the deadline first.
 	_ = conn.SetDeadline(time.Time{})
-	ctx, cancel := context.WithTimeout(s.ctx, socksConnectTimeout)
+	timeout := socksConnectTimeout
+	if seconds := s.eng.config().ConnectTimeoutSec; seconds > 0 {
+		timeout = time.Duration(seconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
 
 	upstream, _, err := s.eng.dialViaAny(ctx, target)

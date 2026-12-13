@@ -61,7 +61,9 @@ type DNSPacketConn struct {
 	domain   dns.Name
 	// Sending on pollChan permits sendLoop to send an empty polling query.
 	// sendLoop also does its own polling according to a time schedule.
-	pollChan chan struct{}
+	pollChan      chan struct{}
+	pollInitDelay time.Duration
+	pollMaxDelay  time.Duration
 	// QueuePacketConn is the direct receiver of ReadFrom and WriteTo calls.
 	// recvLoop and sendLoop take the messages out of the receive and send
 	// queues and actually put them on the network.
@@ -76,13 +78,24 @@ type DNSPacketConn struct {
 // and ReadFrom methods, handles the actual sending and receiving the DNS
 // messages encoded by DNSPacketConn. addr is the address to be passed to
 // transport.WriteTo whenever a message needs to be sent.
-func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name, logf LogFunc) *DNSPacketConn {
+func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name, logf LogFunc, pollInit, pollMax time.Duration) *DNSPacketConn {
 	// Generate a new random ClientID.
 	clientID := turbotunnel.NewClientID()
+	if pollInit <= 0 {
+		pollInit = initPollDelay
+	}
+	if pollMax < pollInit {
+		pollMax = maxPollDelay
+	}
+	if pollMax < pollInit {
+		pollMax = pollInit
+	}
 	c := &DNSPacketConn{
 		clientID:        clientID,
 		domain:          domain,
 		pollChan:        make(chan struct{}, pollLimit),
+		pollInitDelay:   pollInit,
+		pollMaxDelay:    pollMax,
 		QueuePacketConn: turbotunnel.NewQueuePacketConn(clientID, 0),
 		transport:       transport,
 		logf:            logf,
@@ -371,7 +384,7 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 // on the network using send. It also does polling with empty packets when
 // requested by pollChan or after a timeout.
 func (c *DNSPacketConn) sendLoop(transport net.PacketConn, addr net.Addr) error {
-	pollDelay := initPollDelay
+	pollDelay := c.pollInitDelay
 	pollTimer := time.NewTimer(pollDelay)
 	for {
 		var p []byte
@@ -405,8 +418,8 @@ func (c *DNSPacketConn) sendLoop(transport net.PacketConn, addr net.Addr) error 
 			// We're polling because it's been a while since we last
 			// polled. Increase the poll delay.
 			pollDelay = time.Duration(float64(pollDelay) * pollDelayMultiplier)
-			if pollDelay > maxPollDelay {
-				pollDelay = maxPollDelay
+			if pollDelay > c.pollMaxDelay {
+				pollDelay = c.pollMaxDelay
 			}
 		} else {
 			// We're sending an actual data packet, or we're polling
@@ -415,7 +428,7 @@ func (c *DNSPacketConn) sendLoop(transport net.PacketConn, addr net.Addr) error 
 			if !pollTimer.Stop() {
 				<-pollTimer.C
 			}
-			pollDelay = initPollDelay
+			pollDelay = c.pollInitDelay
 		}
 		pollTimer.Reset(pollDelay)
 
