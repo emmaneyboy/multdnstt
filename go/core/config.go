@@ -254,11 +254,14 @@ func (c CloneConfig) effectiveSSHAddr() string {
 	return net.JoinHostPort(host, strconv.Itoa(c.SSHPort))
 }
 
+// resolverFor returns the resolver for a zero-based attempt: the first
+// connection uses Resolvers[0] (the clone's preferred resolver) and later
+// reconnects rotate through the remaining pool when an attempt fails.
 func (c CloneConfig) resolverFor(attempt uint64) *ResolverConfig {
 	if len(c.Resolvers) == 0 {
 		return nil
 	}
-	r := c.Resolvers[int(attempt)%len(c.Resolvers)]
+	r := c.Resolvers[int(attempt%uint64(len(c.Resolvers)))]
 	return &r
 }
 

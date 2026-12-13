@@ -234,14 +234,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Assigns one resolver per clone from a shuffled pool, so N clones spread
-     * across the profile's resolver list instead of all inheriting it.
+     * Assigns one preferred resolver per clone from a shuffled pool, so N
+     * clones prefer different resolvers, while keeping the rest of the pool
+     * as ordered fallbacks so a slow resolver can be escaped on reconnect.
      */
     private fun distributedResolverPicks(pool: List<String>, count: Int): List<List<String>> {
         if (pool.isEmpty()) return List(count) { emptyList() }
         val shuffled = pool.shuffled()
-        return List(count) { index -> listOf(shuffled[index % shuffled.size]) }
+        return List(count) { index ->
+            preferredResolverOrder(pool, shuffled[index % shuffled.size])
+        }
     }
+
+    /** Preferred resolver first, then the remaining pool as fallbacks. */
+    private fun preferredResolverOrder(pool: List<String>, preferred: String): List<String> =
+        listOf(preferred) + pool.filterNot { it == preferred }
 
     fun addClonesFromActive(count: Int) {
         val active = repo.state.value.activeProfileId
@@ -298,7 +305,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Reassigns a single clone to another random resolver from its profile's
-     * pool (the current one is avoided when an alternative exists).
+     * pool (the current one is avoided when an alternative exists). The old
+     * resolver stays in the pool as a fallback.
      */
     fun reshuffleCloneResolver(id: String) {
         val snapshot = repo.state.value
@@ -311,13 +319,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val current = clone.resolverIds.toSet()
         val pick = pool.filterNot { it in current }.ifEmpty { pool }.random()
+        val resolverIds = preferredResolverOrder(pool, pick)
         val pickName = snapshot.resolvers.firstOrNull { it.id == pick }?.let { resolver ->
             resolver.name.ifBlank { resolver.address }
         } ?: pick
         persist { s ->
             s.copy(
                 clones = s.clones.map {
-                    if (it.id == id) it.copy(resolverIds = listOf(pick)) else it
+                    if (it.id == id) it.copy(resolverIds = resolverIds) else it
                 },
             )
         }

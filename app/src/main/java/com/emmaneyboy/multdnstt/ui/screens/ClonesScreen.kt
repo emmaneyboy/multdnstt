@@ -139,7 +139,13 @@ fun ClonesScreen(vm: MainViewModel) {
                     snapshot = snapshot,
                     profileName = info?.profile?.name ?: "missing profile",
                     domain = info?.domain.orEmpty(),
-                    resolverNames = info?.resolvers?.joinToString { it.name.ifBlank { it.address } }.orEmpty(),
+                    resolverNames = info?.resolvers
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { resolvers ->
+                            val preferred = resolvers.first().name.ifBlank { resolvers.first().address }
+                            if (resolvers.size > 1) "$preferred +${resolvers.size - 1} fallback" else preferred
+                        }
+                        .orEmpty(),
                     onToggle = { vm.setCloneEnabled(spec.id, it) },
                     onEdit = { editing = spec },
                     onDelete = { deleting = spec },
@@ -299,7 +305,7 @@ private fun CloneCard(
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    "${spec.resolverIds.size} resolver(s) pinned",
+                    "${spec.resolverIds.size} resolver(s) in pool",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -240,18 +240,20 @@ from the active profile. **Clear / delete clones** removes all clones at once or
 only the clones from a selected profile, without touching profiles, resolvers or
 settings.
 
-When a profile has several resolvers, each newly spawned clone is assigned one
-of them at random (the pool is shuffled, so N clones spread across the list).
-**Shuffle resolver** on a clone assigns another random resolver from the same
-pool when the current one is not wanted.
+When a profile has several resolvers, each newly spawned clone gets a random
+preferred resolver (the pool is shuffled, so N clones prefer different ones) and
+keeps the rest of the list as ordered fallbacks. The engine therefore rotates to
+another resolver on reconnect instead of staying stuck on a slow or throttled
+one. **Shuffle resolver** picks another preferred resolver while keeping the old
+one in the fallback pool.
 
 ### Resolvers
 Reusable resolver list with UDP, DoT and DoH entries. Presets (Cloudflare,
 Google, Quad9, AdGuard) can be added in one tap. Enable/disable, edit or delete
 entries; deletions are removed from profile/clone assignments. A clone normally
-holds one randomly assigned resolver from its profile's list; a manual edit can
-assign more, and the engine rotates through them on reconnect and pings each one
-in diagnostics.
+prefers one randomly assigned resolver from its profile's list and keeps the
+others as fallbacks; a manual edit can reorder or extend that pool. The engine
+rotates through it on reconnect and pings each entry in diagnostics.
 
 ### Split tunneling
 Three modes: **All apps**, **Bypass selected apps**, **Only selected apps**.

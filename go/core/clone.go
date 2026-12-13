@@ -258,7 +258,9 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 	if strings.TrimSpace(c.cfg.PublicKey) == "" {
 		return nil, errors.New("profile has no dnstt public key")
 	}
-	resolver := c.cfg.resolverFor(c.attempt.Add(1))
+	// Zero-based attempt: the first connection uses the clone's preferred
+	// resolver (Resolvers[0]); reconnects rotate through the fallbacks.
+	resolver := c.cfg.resolverFor(c.attempt.Add(1) - 1)
 	if resolver == nil {
 		return nil, errors.New("no enabled resolvers assigned to this clone")
 	}
