@@ -54,7 +54,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
             MultDnsttTheme(mode = state.settings.themeMode) {
-                AppRoot(vm = vm, onToggleVpn = { toggleVpn() })
+                AppRoot(
+                    vm = vm,
+                    onToggleVpn = { toggleVpn() },
+                    onMinimize = { moveTaskToBack(true) },
+                    onQuit = { finishAndRemoveTask() },
+                )
             }
         }
     }

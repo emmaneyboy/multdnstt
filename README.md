@@ -287,7 +287,10 @@ UDP is pinned and re-pinned independently.
 Configurable health-probe interval (seconds, minimum 10) and forward target
 (`host:port`). Each clone opens an SSH direct-tcpip channel to the target as its
 health probe, which proves the DNS tunnel, SSH session and remote forwarding all
-work. A probe that fails twice in a row recycles only that clone's transport.
+work. Target/channel rejection errors are treated as "transport alive", a single
+timeout no longer degrades a clone, and recent successful proxied traffic
+suppresses probe-timeout false positives. Two consecutive real failures mark the
+clone `Degraded`; three recycle only that clone's transport.
 
 ### Diagnostics
 Measures overall reachability and per-clone/per-resolver RTT without restarting
@@ -296,7 +299,20 @@ battery-optimization state.
 
 ### Logs
 Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
-level, pause/resume, clear, copy or export via the share sheet.
+level, search across message/scope/level, pause/resume, clear, copy or export via
+the share sheet. Copy/export honours both the level and search filters.
+
+### Persistent notification
+The VPN notification shows live `↑ upload` / `↓ download` rates and the current
+clone count, updated every 1.5 s so it tracks clones added after connecting.
+Actions are context sensitive: **Reconnect** + **Disconnect** while connected,
+**Cancel** while connecting, and a dismissible **Disconnected** notification
+with **Start** after an explicit stop.
+
+### Back navigation
+System back on a top-level tab opens a Stay / Minimize / Quit prompt. Sub-screens
+keep normal back navigation. Minimize keeps the tunnel and UI state ready; Quit
+closes the task while the foreground VPN continues if connected.
 
 ### Settings
 Theme (system/light/dark), strategy (including **adaptive**), MTU, SOCKS port,

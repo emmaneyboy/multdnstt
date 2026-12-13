@@ -155,6 +155,7 @@ func (m *udpgwManager) proxyLocal(conn net.Conn) {
 		m.eng.logs.debugf("udpgw", "local bridge dial failed: %v", err)
 		return
 	}
+	c.markTraffic()
 	defer remote.Close()
 	pipeConns(conn, remote)
 }
@@ -269,6 +270,7 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open udpgw channel: %w", err)
 	}
+	c.markTraffic()
 	s := newUDPGWSession(m, c, conn)
 	m.mu.Lock()
 	m.sessions[c.cfg.ID] = s

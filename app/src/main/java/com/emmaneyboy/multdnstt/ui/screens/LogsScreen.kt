@@ -14,14 +14,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,9 +53,19 @@ fun LogsScreen() {
     val context = LocalContext.current
 
     var level by remember { mutableStateOf("debug") }
+    var query by remember { mutableStateOf("") }
     var paused by remember { mutableStateOf(LogRepository.paused) }
-    val filtered = remember(lines, level) {
-        lines.filter { LogRepository.levelRank(it.level) >= LogRepository.levelRank(level) }.asReversed()
+    val filtered = remember(lines, level, query) {
+        val needle = query.trim()
+        lines.asReversed().filter { line ->
+            LogRepository.levelRank(line.level) >= LogRepository.levelRank(level) &&
+                (
+                    needle.isEmpty() ||
+                        line.msg.contains(needle, ignoreCase = true) ||
+                        line.scope.contains(needle, ignoreCase = true) ||
+                        line.level.contains(needle, ignoreCase = true)
+                    )
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -75,6 +89,25 @@ fun LogsScreen() {
                 )
             }
         }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            singleLine = true,
+            label = { Text("Search logs") },
+            placeholder = { Text("message, scope or level") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+        )
 
         Row(
             modifier = Modifier
@@ -101,7 +134,7 @@ fun LogsScreen() {
                 Text(if (paused) "Resume" else "Pause")
             }
             TextButton(onClick = {
-                clipboard.setText(AnnotatedString(LogRepository.exportText(level)))
+                clipboard.setText(AnnotatedString(LogRepository.exportText(level, query)))
             }) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -110,7 +143,7 @@ fun LogsScreen() {
             TextButton(onClick = {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, LogRepository.exportText(level))
+                    putExtra(Intent.EXTRA_TEXT, LogRepository.exportText(level, query))
                     putExtra(Intent.EXTRA_SUBJECT, "multdnstt logs")
                 }
                 runCatching { context.startActivity(Intent.createChooser(intent, "Export logs")) }

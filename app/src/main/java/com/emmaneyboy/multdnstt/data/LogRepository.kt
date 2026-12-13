@@ -52,19 +52,30 @@ object LogRepository {
         }
     }
 
-    fun filtered(minLevel: String): List<LogLine> {
+    fun filtered(minLevel: String, query: String = ""): List<LogLine> {
         val rank = levelRank(minLevel)
-        return _lines.value.filter { levelRank(it.level) >= rank }
+        val needle = query.trim()
+        return _lines.value.filter { line ->
+            levelRank(line.level) >= rank && line.matches(needle)
+        }
     }
 
-    fun exportText(minLevel: String = "debug"): String {
+    fun exportText(minLevel: String = "debug", query: String = ""): String {
         val rank = levelRank(minLevel)
+        val needle = query.trim()
         val formatter = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
         return _lines.value
-            .filter { levelRank(it.level) >= rank }
+            .filter { line -> levelRank(line.level) >= rank && line.matches(needle) }
             .joinToString(separator = "\n") { line ->
                 "${formatter.format(java.util.Date(line.t))} ${line.level.uppercase()} [${line.scope}] ${line.msg}"
             }
+    }
+
+    private fun LogLine.matches(query: String): Boolean {
+        if (query.isEmpty()) return true
+        return msg.contains(query, ignoreCase = true) ||
+            scope.contains(query, ignoreCase = true) ||
+            level.contains(query, ignoreCase = true)
     }
 
     fun levelRank(level: String): Int = when (level.lowercase()) {

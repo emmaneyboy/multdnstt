@@ -34,6 +34,9 @@ const (
 	minProbeInterval   = 10 * time.Second
 	dialTimeout        = 20 * time.Second
 	sshHandshakeGrace  = 5 * time.Second
+	probeTimeout       = 15 * time.Second
+	degradeAfter       = 2 // consecutive transport probe failures before showing Degraded
+	recycleAfter       = 3 // consecutive failures before recycling the whole transport
 )
 
 var (
@@ -79,6 +82,7 @@ type clone struct {
 	activeConns atomic.Int64
 	totalConns  atomic.Int64
 	attempt     atomic.Uint64
+	lastSuccess atomic.Int64 // UnixNano of the last successful direct-tcpip dial
 
 	rateMu     sync.Mutex
 	txBps      float64
@@ -205,11 +209,15 @@ func (c *clone) supervise() {
 		c.setState(StateHealthy, "")
 		c.drainNotify()
 
-		probeCtx, cancel := context.WithTimeout(c.ctx, 12*time.Second)
+		probeCtx, cancel := context.WithTimeout(c.ctx, probeTimeout)
 		probeErr := c.probe(probeCtx)
 		cancel()
 		if probeErr != nil {
-			c.logf("warn", "initial keep-alive probe failed: %v", probeErr)
+			if isTargetChannelError(probeErr) {
+				c.logf("debug", "keep-alive target unreachable, transport is healthy: %v", probeErr)
+			} else {
+				c.logf("warn", "initial keep-alive probe failed: %v", probeErr)
+			}
 		} else {
 			c.logf("info", "healthy via resolver %s (rtt %dms)", sess.resolver, c.latency())
 		}
@@ -245,18 +253,49 @@ func (c *clone) runHealthy() {
 			c.logf("info", "reconnect requested by engine")
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(c.ctx, 12*time.Second)
+			ctx, cancel := context.WithTimeout(c.ctx, probeTimeout)
 			err := c.probe(ctx)
 			cancel()
 			if err != nil {
+				// A rejected direct-tcpip channel means sshd answered but the
+				// target/ACL could not be reached. The DNS tunnel and SSH
+				// transport are still alive, so this must not degrade the clone.
+				if isTargetChannelError(err) {
+					c.logf("debug", "keep-alive target unreachable, transport remains healthy: %v", err)
+					probeFailures = 0
+					if c.stateNow() == StateDegraded {
+						c.setState(StateHealthy, "")
+						c.logf("info", "clone recovered (ssh transport reachable)")
+					}
+					continue
+				}
+				recentWindow := interval * 2
+				if recentWindow > 30*time.Second {
+					recentWindow = 30 * time.Second
+				}
+				if c.recentSuccess(recentWindow) {
+					// Real proxied traffic opened a channel recently, so this
+					// probe timeout is congestion rather than a dead transport.
+					c.logf("debug", "keep-alive probe timed out but traffic succeeded recently; keeping healthy: %v", err)
+					probeFailures = 0
+					if c.stateNow() == StateDegraded {
+						c.setState(StateHealthy, "")
+						c.logf("info", "clone recovered (recent proxied traffic)")
+					}
+					continue
+				}
 				probeFailures++
 				c.setErr(err)
-				c.logf("warn", "keep-alive probe failed (%d/2): %v", probeFailures, err)
-				if probeFailures >= 2 {
+				c.logf("warn", "keep-alive probe failed (%d/%d): %v", probeFailures, recycleAfter, err)
+				if probeFailures >= recycleAfter {
 					c.setState(StateReconnecting, err.Error())
 					return
 				}
-				c.setState(StateDegraded, err.Error())
+				// Keep a clone in rotation for one transient miss. Only mark it
+				// degraded after a second consecutive transport failure.
+				if probeFailures >= degradeAfter {
+					c.setState(StateDegraded, err.Error())
+				}
 				continue
 			}
 			probeFailures = 0
@@ -429,7 +468,9 @@ func (c *clone) probe(ctx context.Context) error {
 	latency := time.Since(start)
 	c.mu.Lock()
 	c.latencyMs = latency.Milliseconds()
+	c.lastErr = ""
 	c.mu.Unlock()
+	c.noteSuccess()
 	return nil
 }
 
@@ -472,9 +513,28 @@ func (c *clone) dial(ctx context.Context, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.markTraffic()
 	c.activeConns.Add(1)
 	c.totalConns.Add(1)
 	return &countingConn{Conn: conn, c: c}, nil
+}
+
+// markTraffic records a real proxied channel. Health probes do not call this,
+// so an idle clone still detects a genuinely dead transport quickly.
+func (c *clone) markTraffic() {
+	c.lastSuccess.Store(time.Now().UnixNano())
+	c.noteSuccess()
+}
+
+// recentSuccess reports whether a real SOCKS direct-tcpip channel was opened
+// recently. A channel open proves the DNS + SSH transport is alive even if a
+// keep-alive probe times out.
+func (c *clone) recentSuccess(window time.Duration) bool {
+	last := c.lastSuccess.Load()
+	if last <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, last)) <= window
 }
 
 func (c *clone) setState(state HealthState, errText string) {
@@ -508,6 +568,24 @@ func (c *clone) fail(err error) int {
 	return n
 }
 
+// isTargetChannelError reports whether sshd rejected a direct-tcpip request
+// (unreachable target, ACL, channel limit). In that case the tunnel and SSH
+// transport are demonstrably alive, so it must not count towards clone health.
+func isTargetChannelError(err error) bool {
+	var oce *ssh.OpenChannelError
+	return errors.As(err, &oce)
+}
+
+// isNonTransportDialError filters out failures caused by the destination or by
+// a caller timeout. Counting those as clone failures made busy/unreachable
+// websites recycle healthy DNS transports.
+func isNonTransportDialError(err error) bool {
+	if isTargetChannelError(err) {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // noteFailure is the soft-failure path used when an established stream dies.
 // Three soft failures within the probe window force a transport recycle.
 func (c *clone) noteFailure(err error) {
@@ -522,6 +600,14 @@ func (c *clone) noteFailure(err error) {
 	if n >= 3 {
 		c.triggerReconnect()
 	}
+}
+
+// noteSuccess decays soft failures whenever a real channel opens, so errors
+// spread over hours do not accumulate into a spurious transport recycle.
+func (c *clone) noteSuccess() {
+	c.mu.Lock()
+	c.softFailures = 0
+	c.mu.Unlock()
 }
 
 func (c *clone) resetFailures() {

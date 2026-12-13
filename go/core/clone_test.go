@@ -1,6 +1,45 @@
 package core
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func TestRecentSuccess(t *testing.T) {
+	c := &clone{}
+	if c.recentSuccess(time.Second) {
+		t.Fatal("zero-value clone must not report recent traffic")
+	}
+	c.markTraffic()
+	if !c.recentSuccess(time.Second) {
+		t.Fatal("markTraffic must be visible to recentSuccess")
+	}
+}
+
+func TestIsTargetChannelError(t *testing.T) {
+	if !isTargetChannelError(&ssh.OpenChannelError{Reason: ssh.ConnectionFailed}) {
+		t.Fatal("OpenChannelError should be classified as a target error")
+	}
+	if isTargetChannelError(errors.New("ssh: disconnected")) {
+		t.Fatal("plain transport error must not be classified as a target error")
+	}
+}
+
+func TestIsNonTransportDialError(t *testing.T) {
+	if !isNonTransportDialError(&ssh.OpenChannelError{Reason: ssh.ConnectionFailed}) {
+		t.Fatal("target channel error must be non-transport")
+	}
+	if !isNonTransportDialError(context.DeadlineExceeded) {
+		t.Fatal("context deadline must be non-transport")
+	}
+	if isNonTransportDialError(errors.New("use of closed network connection")) {
+		t.Fatal("transport failure must be counted")
+	}
+}
 
 func TestAdaptiveScorePrefersLowerLatency(t *testing.T) {
 	fast := &clone{cfg: CloneConfig{Weight: 1, Priority: 10}}

@@ -565,8 +565,12 @@ func (e *Engine) dialViaAny(ctx context.Context, addr string) (net.Conn, *clone,
 			return conn, c, nil
 		}
 		lastErr = err
-		c.noteFailure(err)
-		e.logs.warnf("socks", "clone %s failed dial %s: %v (trying next)", c.cfg.Name, addr, err)
+		if isNonTransportDialError(err) {
+			e.logs.debugf("socks", "clone %s could not reach %s: %v (trying next)", c.cfg.Name, addr, err)
+		} else {
+			c.noteFailure(err)
+			e.logs.warnf("socks", "clone %s failed dial %s: %v (trying next)", c.cfg.Name, addr, err)
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no healthy clone available")

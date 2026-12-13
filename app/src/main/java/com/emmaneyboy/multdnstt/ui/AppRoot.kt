@@ -1,5 +1,7 @@
 package com.emmaneyboy.multdnstt.ui
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -10,6 +12,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -20,13 +23,18 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -49,13 +57,49 @@ private data class BottomItem(val route: String, val label: String, val icon: Im
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoot(vm: MainViewModel, onToggleVpn: () -> Unit) {
+fun AppRoot(
+    vm: MainViewModel,
+    onToggleVpn: () -> Unit,
+    onMinimize: () -> Unit,
+    onQuit: () -> Unit,
+) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val topLevel = route == null || route in Routes.topLevel
+    var showExitPrompt by remember { mutableStateOf(false) }
+
+    // Hardware/system back on a top-level tab asks before leaving. Sub-screens
+    // keep the normal back-to-previous navigation.
+    BackHandler(enabled = topLevel && !showExitPrompt) { showExitPrompt = true }
+
+    if (showExitPrompt) {
+        AlertDialog(
+            onDismissRequest = { showExitPrompt = false },
+            title = { Text("Leave multdnstt?") },
+            text = {
+                Text(
+                    "Minimize keeps the app and tunnel ready in the background. " +
+                        "Quit closes the app; the VPN keeps running while connected.",
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showExitPrompt = false }) { Text("Stay") }
+                    TextButton(onClick = {
+                        showExitPrompt = false
+                        onMinimize()
+                    }) { Text("Minimize") }
+                    TextButton(onClick = {
+                        showExitPrompt = false
+                        onQuit()
+                    }) { Text("Quit") }
+                }
+            },
+        )
+    }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { message -> snackbarHostState.showSnackbar(message) }

@@ -70,7 +70,12 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
 * Each clone has its own `context.Context`, `ssh.Client`, dnstt tunnel, backoff
   timer and counters.
 * Health probes open a direct-tcpip channel to the keep-alive target; this
-  exercises DNS tunnel + SSH + remote forwarding.
+  exercises DNS tunnel + SSH + remote forwarding. `ssh.OpenChannelError`
+  responses mean sshd answered, so they prove the transport is alive and never
+  count as clone failures. One probe timeout is tolerated; two consecutive real
+  failures show `Degraded`, three recycle the transport. Recent successful
+  channel opens suppress probe-timeout false positives, and soft failures decay
+  on the next successful dial.
 * The first `onAvailable` callback after registering Android's default-network
   listener is only the current-network snapshot. Repeated callbacks for the
   same `Network` must not trigger clone reconnects. A different network only
