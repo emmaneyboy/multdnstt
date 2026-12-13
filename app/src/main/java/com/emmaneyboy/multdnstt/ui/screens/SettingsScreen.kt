@@ -64,7 +64,9 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     var showImport by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
-    val dirty = draft != settings
+    val draftDirty = draft != settings
+    val dnsDirty = draft.dns1.trim() != settings.dns1 || draft.dns2.trim() != settings.dns2
+    val tunnelDirty = draft.copy(dns1 = settings.dns1, dns2 = settings.dns2) != settings
 
     LazyColumn(
         modifier = Modifier
@@ -80,6 +82,43 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     selected = settings.themeMode,
                     onSelect = { value -> vm.setTheme(ThemeMode.fromWire(value)) },
                 )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "DNS tunnel",
+                subtitle = "DNS1 and DNS2 are used for apps routed through the VPN.",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LabeledField(
+                        "DNS1",
+                        draft.dns1,
+                        { draft = draft.copy(dns1 = it) },
+                        placeholder = "8.8.8.8",
+                        modifier = Modifier.weight(1f),
+                    )
+                    LabeledField(
+                        "DNS2",
+                        draft.dns2,
+                        { draft = draft.copy(dns2 = it) },
+                        placeholder = "8.8.4.4",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "Defaults: Google Public DNS (8.8.8.8, 8.8.4.4). Requests use the VPN tunnel and require UDP gateway support. Reconnect after applying.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    enabled = dnsDirty,
+                    onClick = {
+                        vm.updateSettings { current ->
+                            current.copy(dns1 = draft.dns1.trim(), dns2 = draft.dns2.trim())
+                        }
+                    },
+                ) { Text("Apply DNS") }
             }
         }
 
@@ -120,27 +159,6 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     placeholder = "1.1.1.1:443",
                     supportingText = "Host:port opened through the tunnel to confirm a clone still forwards traffic.",
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LabeledField(
-                        "VPN DNS1",
-                        draft.dns1,
-                        { draft = draft.copy(dns1 = it) },
-                        placeholder = "8.8.8.8",
-                        modifier = Modifier.weight(1f),
-                    )
-                    LabeledField(
-                        "VPN DNS2",
-                        draft.dns2,
-                        { draft = draft.copy(dns2 = it) },
-                        placeholder = "8.8.4.4",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Text(
-                    "System DNS requests use these addresses through the VPN and require UDP gateway support. Applied on the next connection.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 HorizontalDivider()
                 LabeledSwitch(
                     title = "UDP gateway (udpgw)",
@@ -180,7 +198,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     onSelect = { value -> vm.updateSettings { it.copy(logLevel = value) } },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = dirty, onClick = {
+                    Button(enabled = tunnelDirty, onClick = {
                         vm.updateSettings { current ->
                             current.copy(
                                 mtu = draft.mtu,
@@ -190,8 +208,6 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                                 stickyUdp = draft.stickyUdp,
                                 keepAliveSeconds = draft.keepAliveSeconds,
                                 keepAliveTarget = draft.keepAliveTarget,
-                                dns1 = draft.dns1.trim(),
-                                dns2 = draft.dns2.trim(),
                                 dnsCompat = draft.dnsCompat,
                                 recordType = draft.recordType,
                                 maxQnameLen = draft.maxQnameLen,
@@ -201,7 +217,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                             )
                         }
                     }) { Text("Apply") }
-                    OutlinedButton(enabled = dirty, onClick = { draft = settings }) { Text("Discard") }
+                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
                 }
                 Text(
                     "MTU and SOCKS port changes apply on the next connection; clone and strategy edits reconcile live.",

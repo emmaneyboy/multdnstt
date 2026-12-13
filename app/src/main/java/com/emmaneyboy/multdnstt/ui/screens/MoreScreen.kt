@@ -54,7 +54,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
                 ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-clone and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
                 ToolRow(Icons.Filled.List, "Live logs", "Filter, pause, copy and export", Routes.LOGS, onNavigate)
-                ToolRow(Icons.Filled.Settings, "Settings", "Strategy, MTU, keep-alive, restore defaults", Routes.SETTINGS, onNavigate)
+                ToolRow(Icons.Filled.Settings, "Settings", "DNS tunnel, strategy, MTU, keep-alive", Routes.SETTINGS, onNavigate)
                 ToolRow(Icons.Filled.Layers, "Merged profiles", "Compose clones from multiple sources", Routes.MERGE, onNavigate)
             }
         }

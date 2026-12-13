@@ -255,12 +255,16 @@ class MultDnsttVpnService : VpnService() {
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val initialAvailable = java.util.concurrent.atomic.AtomicBoolean(false)
+        val currentNetwork = java.util.concurrent.atomic.AtomicReference<Network?>(null)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runCatching { setUnderlyingNetworks(null) }
-                if (initialAvailable.compareAndSet(false, true)) {
+                val previous = currentNetwork.getAndSet(network)
+                if (previous == null) {
                     LogRepository.local("info", "vpn", "initial underlying network available")
+                    return
+                }
+                if (previous == network) {
                     return
                 }
                 LogRepository.local("info", "vpn", "underlying network changed")
@@ -268,7 +272,7 @@ class MultDnsttVpnService : VpnService() {
             }
 
             override fun onLost(network: Network) {
-                LogRepository.local("warn", "vpn", "underlying network lost; clones will reconnect")
+                LogRepository.local("warn", "vpn", "underlying network lost; waiting for replacement")
             }
         }
         runCatching {
