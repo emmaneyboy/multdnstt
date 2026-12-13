@@ -90,7 +90,7 @@ fun LogsScreen() {
             )
             TextButton(onClick = {
                 paused = !paused
-                LogRepository.setPaused(paused)
+                LogRepository.paused = paused
             }) {
                 Icon(
                     if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,

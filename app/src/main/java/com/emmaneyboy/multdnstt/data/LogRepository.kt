@@ -20,7 +20,6 @@ object LogRepository {
 
     @Volatile
     var paused: Boolean = false
-
     fun append(entries: List<LogLine>) {
         if (entries.isEmpty()) return
         synchronized(lock) {
@@ -51,10 +50,6 @@ object LogRepository {
             buffer.clear()
             _lines.value = emptyList()
         }
-    }
-
-    fun setPaused(value: Boolean) {
-        paused = value
     }
 
     fun filtered(minLevel: String): List<LogLine> {

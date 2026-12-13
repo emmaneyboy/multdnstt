@@ -396,7 +396,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearLogs() = LogRepository.clear()
 
-    fun setLogsPaused(paused: Boolean) = LogRepository.setPaused(paused)
+    fun setLogsPaused(paused: Boolean) {
+        LogRepository.paused = paused
+    }
 
     // ---------------------------------------------------------------------
     // diagnostics
