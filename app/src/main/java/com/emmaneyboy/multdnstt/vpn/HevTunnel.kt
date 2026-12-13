@@ -13,43 +13,44 @@ data class HevStats(
 )
 
 /**
- * Thin Kotlin wrapper around hev-socks5-tunnel. hev bridges the TUN fd to the
- * Go SOCKS5 balancer on 127.0.0.1:10808 with almost zero overhead.
+ * Thin Kotlin wrapper around hev-socks5-tunnel.
+ *
+ * `TProxyService` is a Kotlin object in the `hev.htproxy` package so it is
+ * always compiled together with the app (no mixed Java/Kotlin source-set
+ * surprises) while still matching the class name hev's JNI_OnLoad expects.
  */
 object HevTunnel {
 
     @Volatile
     private var loadError: String? = null
 
-    fun start(configPath: String, fd: Int): Boolean {
-        val result = runCatching { TProxyService.TProxyStartService(configPath, fd) }
-            .getOrElse { error ->
+    fun start(configPath: String, fd: Int): Boolean =
+        runCatching { TProxyService.TProxyStartService(configPath, fd) }
+            .onFailure { error ->
                 loadError = error.message
                 LogRepository.local("error", "hev", "native start failed: ${error.message}")
-                false
             }
-        if (!result) {
-            LogRepository.local("error", "hev", "hev-socks5-tunnel refused to start (check native libs)")
-        }
-        return result
-    }
+            .getOrDefault(false)
 
-    fun stop(): Boolean = runCatching { TProxyService.TProxyStopService() }.getOrDefault(false)
+    fun stop(): Boolean =
+        runCatching { TProxyService.TProxyStopService() }.getOrDefault(false)
 
-    fun isRunning(): Boolean = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
+    fun isRunning(): Boolean =
+        runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
 
     fun stats(): HevStats {
-        val values = runCatching { TProxyService.TProxyGetStats() }.getOrElse {
-            loadError = it.message
+        val values = runCatching { TProxyService.TProxyGetStats() }.getOrElse { error ->
+            loadError = error.message
             return HevStats(available = false)
-        } ?: return HevStats(available = false)
+        }
         if (values.size < 4) return HevStats(available = false)
+
         return HevStats(
             txPackets = values[0],
             txBytes = values[1],
             rxPackets = values[2],
             rxBytes = values[3],
-            running = HevTunnel.isRunning(),
+            running = isRunning(),
             available = true,
         )
     }

@@ -272,9 +272,13 @@ fun CloneDialog(
                     )
                 }
                 Text("Assigned resolvers", style = MaterialTheme.typography.labelLarge)
-                ResolverChips(resolvers, resolverIds) { id ->
-                    resolverIds = if (id in resolverIds) resolverIds - id else resolverIds + id
-                }
+                ResolverChips(
+                    resolvers = resolvers,
+                    selectedIds = resolverIds,
+                    onToggle = { id ->
+                        resolverIds = if (id in resolverIds) resolverIds - id else resolverIds + id
+                    },
+                )
                 HorizontalDivider()
                 Text("Overrides", style = MaterialTheme.typography.labelLarge)
                 LabeledField("Domain override", overrides.domain, { overrides = overrides.copy(domain = it) })

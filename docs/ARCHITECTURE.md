@@ -32,12 +32,13 @@ func (e *Engine) Ping(requestJSON string) string
 func (e *Engine) NotifyNetworkChange()
 ```
 
-`socketProtector` is a Go interface implemented on the Java side by a small shim
-(`VpnSocketProtector.java`) so the fd signature stays stable across gomobile
-releases:
+`socketProtector` is a Go interface implemented by a Kotlin inner class of the
+VpnService:
 
 ```kotlin
-EngineHolder.start(configJson, VpnSocketProtector(this))
+private inner class Protector : SocketProtector {
+    override fun protect(fd: Int): Boolean = this@MultDnsttVpnService.protect(fd)
+}
 ```
 
 Every outbound socket is created with a `net.Dialer.Control` hook (or the

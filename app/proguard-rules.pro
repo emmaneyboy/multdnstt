@@ -7,10 +7,9 @@
 # hev-socks5-tunnel JNI contract (class is looked up by name from JNI_OnLoad)
 -keep class hev.htproxy.** { *; }
 
-# Java shim implementing the gomobile SocketProtector interface (called from Go)
--keep class com.emmaneyboy.multdnstt.vpn.VpnSocketProtector { *; }
+# gomobile SocketProtector implementation called from Go
 -keepclassmembers class * implements com.emmaneyboy.multdnstt.core.SocketProtector {
-    public boolean protect(...);
+    public boolean protect(int);
 }
 
 # Keep all native method bindings

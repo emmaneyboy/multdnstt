@@ -45,9 +45,10 @@ android {
         versionName = appVersionName
 
         ndk {
-            // Must stay in sync with the gomobile -target list in the workflows and with
-            // the hev-socks5-tunnel native libraries that are staged into jniLibs.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            // arm64-v8a only: the gomobile targets, hev staging step and ABI
+            // filters must all agree. Keeping one ABI drastically reduces APK
+            // size and build time.
+            abiFilters += listOf("arm64-v8a")
         }
 
         buildConfigField("String", "GO_CORE_VERSION", "\"1.0.0\"")

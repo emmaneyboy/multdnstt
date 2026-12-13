@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import com.emmaneyboy.multdnstt.MainActivity
 import com.emmaneyboy.multdnstt.R
+import com.emmaneyboy.multdnstt.core.SocketProtector
 import com.emmaneyboy.multdnstt.data.LogRepository
 import com.emmaneyboy.multdnstt.engine.EngineHolder
 import kotlinx.coroutines.CoroutineScope
@@ -117,7 +118,7 @@ class MultDnsttVpnService : VpnService() {
                 VpnController.report(VpnState.Connecting)
                 LogRepository.local("info", "vpn", "preparing TUN (mtu=$mtu, split=$splitMode)")
 
-                val builder = VpnService.Builder()
+                val builder = this.Builder()
                     .setSession("multdnstt")
                     .setMtu(mtu.coerceIn(1280, 8500))
                     .addAddress(TUN_ADDRESS, TUN_PREFIX)
@@ -135,7 +136,7 @@ class MultDnsttVpnService : VpnService() {
                 tun = pfd
                 LogRepository.local("info", "vpn", "TUN established (fd=${pfd.fd})")
 
-                EngineHolder.start(engineConfig, VpnSocketProtector(this))
+                EngineHolder.start(engineConfig, Protector())
                 LogRepository.local("info", "vpn", "Go engine started")
 
                 val configFile = writeHevConfig(socksPort, mtu, logLevel)
@@ -363,5 +364,7 @@ class MultDnsttVpnService : VpnService() {
     }
 
     /** Passes every Go socket through VpnService.protect(). */
-    fun protectFd(fd: Int): Boolean = protect(fd)
+    private inner class Protector : SocketProtector {
+        override fun protect(fd: Int): Boolean = this@MultDnsttVpnService.protect(fd)
+    }
 }
