@@ -1,0 +1,91 @@
+package com.emmaneyboy.multdnstt
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.data.LogRepository
+import com.emmaneyboy.multdnstt.ui.AppRoot
+import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.theme.MultDnsttTheme
+import com.emmaneyboy.multdnstt.vpn.VpnController
+import com.emmaneyboy.multdnstt.vpn.VpnLaunch
+import com.emmaneyboy.multdnstt.vpn.VpnState
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: MainViewModel by viewModels()
+    private var pendingLaunch: VpnLaunch? = null
+
+    private val vpnPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val launch = pendingLaunch
+            pendingLaunch = null
+            if (result.resultCode == Activity.RESULT_OK && launch != null) {
+                VpnController.start(this, launch)
+            } else {
+                LogRepository.local("warn", "vpn", "VPN permission was not granted")
+                VpnController.report(VpnState.Error("VPN permission was not granted"))
+            }
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            LogRepository.local(
+                if (granted) "info" else "warn",
+                "app",
+                if (granted) "Notification permission granted" else "Notification permission denied",
+            )
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        requestNotificationPermission()
+        setContent {
+            val state by vm.state.collectAsStateWithLifecycle()
+            MultDnsttTheme(mode = state.settings.themeMode) {
+                AppRoot(vm = vm, onToggleVpn = { toggleVpn() })
+            }
+        }
+    }
+
+    private fun toggleVpn() {
+        if (VpnController.state.value.isActive) {
+            vm.disconnect()
+            return
+        }
+        val launch = vm.prepareLaunch() ?: return
+        val prepareIntent = VpnController.prepare(this)
+        if (prepareIntent == null) {
+            VpnController.start(this, launch)
+        } else {
+            pendingLaunch = launch
+            runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+                .onFailure {
+                    pendingLaunch = null
+                    VpnController.report(VpnState.Error(it.message ?: "Cannot request VPN permission"))
+                }
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}

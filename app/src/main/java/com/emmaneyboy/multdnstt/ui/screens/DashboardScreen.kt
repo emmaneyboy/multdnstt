@@ -1,0 +1,355 @@
+package com.emmaneyboy.multdnstt.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.data.model.SplitMode
+import com.emmaneyboy.multdnstt.data.model.Strategy
+import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.EmptyState
+import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.StatTile
+import com.emmaneyboy.multdnstt.ui.components.StateChip
+import com.emmaneyboy.multdnstt.ui.navigation.Routes
+import com.emmaneyboy.multdnstt.util.BatteryOptimization
+import com.emmaneyboy.multdnstt.util.formatBytes
+import com.emmaneyboy.multdnstt.util.formatCount
+import com.emmaneyboy.multdnstt.util.formatDuration
+import com.emmaneyboy.multdnstt.util.formatRate
+import com.emmaneyboy.multdnstt.util.formatRtt
+import com.emmaneyboy.multdnstt.vpn.VpnState
+
+@Composable
+fun DashboardScreen(
+    vm: MainViewModel,
+    onNavigate: (String) -> Unit,
+    onToggleVpn: () -> Unit,
+) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val vpnState by vm.vpnState.collectAsStateWithLifecycle()
+    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val snapshot = telemetry.engine
+    val clones = snapshot.clones
+    val usingTun = telemetry.tunRunning
+    val txBytes = if (usingTun) telemetry.tunTxBytes else snapshot.totalTxBytes
+    val rxBytes = if (usingTun) telemetry.tunRxBytes else snapshot.totalRxBytes
+    val txBps = if (usingTun) telemetry.tunTxBps else snapshot.txBps
+    val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
+    val totalBps = txBps + rxBps
+    val connected = vpnState is VpnState.Connected
+    val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
+    val mode = SplitMode.fromWire(state.settings.splitMode)
+
+    val statusTitle = when (vpnState) {
+        is VpnState.Connected -> "Connected"
+        VpnState.Connecting -> "Connecting…"
+        is VpnState.Error -> "Connection error"
+        else -> "Disconnected"
+    }
+    val statusSubtitle = when (val value = vpnState) {
+        is VpnState.Connected -> "Up for ${formatDuration(System.currentTimeMillis() - value.since)} · ${value.cloneCount} clone(s)"
+        VpnState.Connecting -> "Establishing transports and pinning UDP"
+        is VpnState.Error -> value.message
+        else -> "${state.profiles.size} profile(s) · ${state.clones.count { it.enabled }} enabled clone(s)"
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (connected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(11.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                statusTitle,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                statusSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (snapshot.running) {
+                            Icon(
+                                Icons.Filled.Speed,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    if (vpnState is VpnState.Connecting) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onToggleVpn,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                if (vpnState.isActive) Icons.Filled.Delete else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (vpnState.isActive) "Disconnect" else "Connect")
+                        }
+                        FilledTonalButton(
+                            onClick = { onNavigate(Routes.SPLIT) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(mode.label)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            text = Strategy.fromWire(state.settings.strategy).label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "socks ${snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "MTU ${state.settings.mtu}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.profiles.isEmpty()) {
+            item {
+                SectionCard(title = "Quick start") {
+                    EmptyState(
+                        icon = Icons.Filled.Add,
+                        title = "Add your first profile",
+                        text = "Enter your dnstt domain, server public key and SSH credentials, then spawn clones.",
+                        actionLabel = "Create profile",
+                        onAction = { onNavigate(Routes.PROFILES) },
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Traffic",
+                subtitle = if (usingTun) "TUN interface counters (all apps)" else "Proxy counters",
+                action = {
+                    TextButton(onClick = { vm.resetTrafficStats() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset")
+                    }
+                },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile("TX / s", formatRate(txBps), Modifier.weight(1f))
+                    StatTile("RX / s", formatRate(rxBps), Modifier.weight(1f))
+                    StatTile("Total / s", formatRate(totalBps), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile("TX", formatBytes(txBytes), Modifier.weight(1f), secondary = "${formatCount(snapshot.totalConns)} conns")
+                    StatTile("RX", formatBytes(rxBytes), Modifier.weight(1f))
+                    StatTile("Total", formatBytes(txBytes + rxBytes), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile(
+                        "Active clones",
+                        snapshot.active.toString(),
+                        Modifier.weight(1f),
+                        secondary = "${snapshot.healthy} healthy",
+                    )
+                    StatTile("Open conns", formatCount(snapshot.activeConns), Modifier.weight(1f))
+                    StatTile("UDPGW", snapshot.udpgw.pinnedCloneName.ifBlank { "idle" }, Modifier.weight(1f))
+                }
+            }
+        }
+
+        if (!batteryIgnored) {
+            item {
+                SectionCard(title = "Battery optimization") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.BatteryChargingFull, contentDescription = null)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Android may freeze the tunnel in the background. Allow multdnstt to ignore battery optimization.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            val intent = BatteryOptimization.requestIgnoreIntent(context)
+                            runCatching { context.startActivity(intent) }
+                                .onFailure {
+                                    runCatching {
+                                        context.startActivity(BatteryOptimization.settingsIntent())
+                                    }
+                                }
+                        }) { Text("Fix now") }
+                        OutlinedButton(onClick = { onNavigate(Routes.SETTINGS) }) { Text("Details") }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Clones",
+                subtitle = "${clones.count { it.enabled }} enabled · ${clones.count { it.state == "healthy" }} healthy",
+                action = {
+                    Row {
+                        listOf(1, 3, 5).forEach { count ->
+                            TextButton(onClick = { vm.addClonesFromActive(count) }) { Text("+$count") }
+                        }
+                    }
+                },
+            ) {
+                if (clones.isEmpty()) {
+                    Text(
+                        "No clones are running yet. Create a profile and spawn clones.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    clones.sortedBy { it.name }.take(5).forEach { clone ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StateChip(clone.state)
+                            Column(Modifier.weight(1f)) {
+                                Text(clone.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                formatBytes(clone.totalBytes) + " · " + formatRate(clone.txBps + clone.rxBps),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onNavigate(Routes.CLONES) }, modifier = Modifier.weight(1f)) {
+                        Text("Manage clones")
+                    }
+                    OutlinedButton(onClick = { onNavigate(Routes.LOGS) }, modifier = Modifier.weight(1f)) {
+                        Text("Live logs")
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "Diagnostics") {
+                Text(
+                    "Run a non-disruptive reachability test through every healthy clone and resolver.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onNavigate(Routes.DIAGNOSTICS) }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ping test")
+                    }
+                    TextButton(onClick = {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, vm.exportShareString())
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(share, "Share profile bundle"))
+                        }
+                    }) { Text("Share config") }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.size(24.dp)) }
+    }
+}

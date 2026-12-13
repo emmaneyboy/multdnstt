@@ -1,0 +1,200 @@
+package com.emmaneyboy.multdnstt.engine
+
+import kotlinx.serialization.Serializable
+
+/**
+ * JSON DTOs mirroring the Go core wire format. Field names intentionally match
+ * the Go `json` tags exactly.
+ */
+
+@Serializable
+data class EngineResolver(
+    val id: String,
+    val name: String,
+    val address: String,
+    val type: String,
+)
+
+@Serializable
+data class EngineClone(
+    val id: String,
+    val name: String,
+    val profileId: String,
+    val enabled: Boolean,
+    val priority: Int,
+    val weight: Int,
+    val domain: String,
+    val publicKey: String,
+    val sshHost: String,
+    val sshPort: Int,
+    val sshUser: String,
+    val sshPassword: String,
+    val sshPrivateKey: String,
+    val resolvers: List<EngineResolver>,
+    val keepAliveTarget: String,
+)
+
+@Serializable
+data class EngineConfig(
+    val strategy: String = "round_robin",
+    val socksHost: String = "127.0.0.1",
+    val socksPort: Int = 10808,
+    val udpgwEnabled: Boolean = true,
+    val udpgwPort: Int = 7300,
+    val udpgwRemote: String = "127.0.0.1:7300",
+    val stickyUdp: Boolean = true,
+    val keepAliveSeconds: Int = 10,
+    val keepAliveTarget: String = "1.1.1.1:443",
+    val dnsCompat: Boolean = true,
+    val recordType: String = "txt",
+    val maxQnameLen: Int = 0,
+    val maxNumLabels: Int = 0,
+    val maxConns: Int = 256,
+    val connectTimeoutSec: Int = 20,
+    val autoReconnect: Boolean = true,
+    val logLevel: String = "info",
+    val clones: List<EngineClone> = emptyList(),
+)
+
+@Serializable
+data class CloneSnapshot(
+    val id: String = "",
+    val name: String = "",
+    val profileId: String = "",
+    val domain: String = "",
+    val state: String = "stopped",
+    val enabled: Boolean = false,
+    val priority: Int = 0,
+    val weight: Int = 1,
+    val resolver: String = "",
+    val latencyMs: Long = 0,
+    val txBytes: Long = 0,
+    val rxBytes: Long = 0,
+    val txBps: Double = 0.0,
+    val rxBps: Double = 0.0,
+    val activeConns: Long = 0,
+    val totalConns: Long = 0,
+    val failures: Int = 0,
+    val lastError: String = "",
+    val uptimeMs: Long = 0,
+) {
+    val totalBytes: Long get() = txBytes + rxBytes
+}
+
+@Serializable
+data class UdpGwSnapshot(
+    val enabled: Boolean = false,
+    val pinnedCloneId: String = "",
+    val pinnedCloneName: String = "",
+    val datagrams: Long = 0,
+    val failovers: Long = 0,
+    val activeSessions: Int = 0,
+    val localAddr: String = "",
+    val lastError: String = "",
+)
+
+@Serializable
+data class EngineSnapshot(
+    val running: Boolean = false,
+    val version: String = "",
+    val startedAtMs: Long = 0,
+    val strategy: String = "",
+    val socksAddr: String = "",
+    val healthy: Int = 0,
+    val active: Int = 0,
+    val total: Int = 0,
+    val totalTxBytes: Long = 0,
+    val totalRxBytes: Long = 0,
+    val txBps: Double = 0.0,
+    val rxBps: Double = 0.0,
+    val activeConns: Long = 0,
+    val totalConns: Long = 0,
+    val udpgw: UdpGwSnapshot = UdpGwSnapshot(),
+    val clones: List<CloneSnapshot> = emptyList(),
+) {
+    val totalBytes: Long get() = totalTxBytes + totalRxBytes
+}
+
+@Serializable
+data class ReconcileReport(
+    val running: Boolean = false,
+    val started: Int = 0,
+    val restarted: Int = 0,
+    val kept: Int = 0,
+    val removed: Int = 0,
+    val socksRebound: Boolean = false,
+    val message: String = "",
+)
+
+@Serializable
+data class LogLine(
+    val t: Long = System.currentTimeMillis(),
+    val level: String = "info",
+    val scope: String = "app",
+    val msg: String = "",
+)
+
+@Serializable
+data class PingRequest(
+    val cloneId: String = "",
+    val target: String = "",
+    val timeoutMs: Int = 8000,
+    val includeResolvers: Boolean = true,
+)
+
+@Serializable
+data class PingTarget(
+    val ok: Boolean = false,
+    val rttMs: Long = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class PingClone(
+    val id: String = "",
+    val name: String = "",
+    val state: String = "",
+    val ok: Boolean = false,
+    val rttMs: Long = 0,
+    val error: String = "",
+    val target: String = "",
+    val uptimeMs: Long = 0,
+)
+
+@Serializable
+data class PingResolver(
+    val id: String = "",
+    val name: String = "",
+    val address: String = "",
+    val type: String = "",
+    val ok: Boolean = false,
+    val rttMs: Long = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class PingReport(
+    val target: String = "",
+    val overall: PingTarget = PingTarget(),
+    val clones: List<PingClone> = emptyList(),
+    val resolvers: List<PingResolver> = emptyList(),
+    val startedAt: Long = 0,
+    val durationMs: Long = 0,
+    val message: String = "",
+)
+
+/** Combined UI telemetry: engine counters plus TUN interface counters. */
+data class Telemetry(
+    val engine: EngineSnapshot = EngineSnapshot(),
+    val tunTxBytes: Long = 0,
+    val tunRxBytes: Long = 0,
+    val tunTxBps: Double = 0.0,
+    val tunRxBps: Double = 0.0,
+    val tunPacketsTx: Long = 0,
+    val tunPacketsRx: Long = 0,
+    val tunRunning: Boolean = false,
+    val updatedAt: Long = 0,
+) {
+    val tunTotalBytes: Long get() = tunTxBytes + tunRxBytes
+    val tunTotalBps: Double get() = tunTxBps + tunRxBps
+}

@@ -1,0 +1,262 @@
+package com.emmaneyboy.multdnstt.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.data.model.CloneSpec
+import com.emmaneyboy.multdnstt.engine.CloneSnapshot
+import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
+import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
+import com.emmaneyboy.multdnstt.ui.components.EmptyState
+import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.StateChip
+import com.emmaneyboy.multdnstt.ui.dialogs.AddCloneDialog
+import com.emmaneyboy.multdnstt.ui.dialogs.CloneDialog
+import com.emmaneyboy.multdnstt.util.formatBytes
+import com.emmaneyboy.multdnstt.util.formatDuration
+import com.emmaneyboy.multdnstt.util.formatRate
+import com.emmaneyboy.multdnstt.util.formatRtt
+
+@Composable
+fun ClonesScreen(vm: MainViewModel) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val snapshots = telemetry.engine.clones.associateBy { it.id }
+    val resolved = remember(state) { EngineConfigFactory.resolve(state).associateBy { it.spec.id } }
+
+    var showAdd by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<CloneSpec?>(null) }
+    var deleting by remember { mutableStateOf<CloneSpec?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionCard(
+                title = "Fault-isolated clones",
+                subtitle = "Every clone has its own transport, health state and backoff.",
+                action = {
+                    Row {
+                        listOf(1, 3, 5).forEach { count ->
+                            TextButton(onClick = { vm.addClonesFromActive(count) }) { Text("+$count") }
+                        }
+                    }
+                },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showAdd = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Spawn clones")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.runPing(state.settings.keepAliveTarget) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ping all")
+                    }
+                }
+            }
+        }
+
+        if (state.clones.isEmpty()) {
+            item {
+                SectionCard {
+                    EmptyState(
+                        icon = Icons.Filled.Add,
+                        title = "No clones yet",
+                        text = "Select a profile and spawn one or more isolated clones.",
+                        actionLabel = if (state.profiles.isEmpty()) "Create a profile first" else "Spawn clones",
+                        onAction = { if (state.profiles.isNotEmpty()) showAdd = true },
+                    )
+                }
+            }
+        } else {
+            items(state.clones, key = { it.id }) { spec ->
+                val snapshot = snapshots[spec.id]
+                val info = resolved[spec.id]
+                CloneCard(
+                    spec = spec,
+                    snapshot = snapshot,
+                    profileName = info?.profile?.name ?: "missing profile",
+                    domain = info?.domain.orEmpty(),
+                    resolverNames = info?.resolvers?.joinToString { it.name.ifBlank { it.address } }.orEmpty(),
+                    onToggle = { vm.setCloneEnabled(spec.id, it) },
+                    onEdit = { editing = spec },
+                    onDelete = { deleting = spec },
+                )
+            }
+        }
+
+        item { Spacer(Modifier.size(20.dp)) }
+    }
+
+    if (showAdd) {
+        AddCloneDialog(
+            profiles = state.profiles,
+            defaultProfileId = state.activeProfileId,
+            onDismiss = { showAdd = false },
+            onAdd = { profileId, count ->
+                vm.addClones(profileId, count)
+                showAdd = false
+            },
+        )
+    }
+    editing?.let { spec ->
+        CloneDialog(
+            initial = spec,
+            profiles = state.profiles,
+            resolvers = state.resolvers,
+            onDismiss = { editing = null },
+            onSave = {
+                vm.updateClone(it)
+                editing = null
+            },
+        )
+    }
+    deleting?.let { spec ->
+        ConfirmDialog(
+            title = "Delete clone?",
+            text = "“${spec.name}” will be torn down. Other clones and their active sessions are not affected.",
+            confirmLabel = "Delete",
+            onConfirm = { vm.deleteClone(spec.id) },
+            onDismiss = { deleting = null },
+        )
+    }
+}
+
+@Composable
+private fun CloneCard(
+    spec: CloneSpec,
+    snapshot: CloneSnapshot?,
+    profileName: String,
+    domain: String,
+    resolverNames: String,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val state = snapshot?.state ?: if (spec.enabled) "stopped" else "disabled"
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(spec.name, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "$profileName · ${domain.ifBlank { "no domain" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                StateChip(state)
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = spec.enabled, onCheckedChange = onToggle)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "RTT ${formatRtt(snapshot?.latencyMs ?: 0)}",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    "conns ${snapshot?.activeConns ?: 0}/${snapshot?.totalConns ?: 0}",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    "up ${formatDuration(snapshot?.uptimeMs ?: 0)}",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    "prio ${spec.priority} · w${spec.weight}",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+
+            Text(
+                text = "TX ${formatBytes(snapshot?.txBytes ?: 0)} · RX ${formatBytes(snapshot?.rxBytes ?: 0)} · " +
+                    "${formatRate((snapshot?.txBps ?: 0.0) + (snapshot?.rxBps ?: 0.0))}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            if (resolverNames.isNotBlank()) {
+                Text(
+                    resolverNames,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            val lastError = snapshot?.lastError.orEmpty()
+            if (lastError.isNotBlank()) {
+                Text(
+                    lastError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            HorizontalDivider()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onEdit) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit")
+                }
+                TextButton(onClick = onDelete) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete")
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${spec.resolverIds.size} resolver(s) pinned",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

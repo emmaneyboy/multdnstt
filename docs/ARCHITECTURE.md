@@ -1,0 +1,155 @@
+# Architecture notes
+
+## Layers
+
+| Layer | Responsibility |
+| --- | --- |
+| Compose UI | Renders state, edits profiles/resolvers/clones, triggers actions |
+| MainViewModel | Coroutine orchestration, validation, persistence, live reconcile |
+| AppRepository | Single JSON document in Preferences DataStore |
+| EngineConfigFactory | Resolves profiles + overrides + resolvers into engine JSON |
+| EngineHolder | Owns the gomobile `Engine`; JSON in / JSON out |
+| Go core | Tunnels, SSH, SOCKS5, UDPGW, health, stats, diagnostics |
+| VpnService | TUN fd, split tunneling, foreground notification, network callbacks |
+| hev-socks5-tunnel | Low-overhead TUN ↔ SOCKS5 bridging (native) |
+
+## Go core API (gomobile)
+
+```go
+func NewEngine(configJSON string) (*Engine, error)
+func Version() string
+
+func (e *Engine) SetProtector(p SocketProtector)   // VpnService.protect(fd)
+func (e *Engine) Start() error
+func (e *Engine) Stop() error
+func (e *Engine) Close() error
+func (e *Engine) IsRunning() bool
+func (e *Engine) UpdateConfig(configJSON string) (string, error) // reconcile report
+func (e *Engine) Snapshot() string
+func (e *Engine) ResetStats()
+func (e *Engine) DrainLogs() string
+func (e *Engine) Ping(requestJSON string) string
+func (e *Engine) NotifyNetworkChange()
+```
+
+`socketProtector` is a Go interface implemented on the Java side by a small shim
+(`VpnSocketProtector.java`) so the fd signature stays stable across gomobile
+releases:
+
+```kotlin
+EngineHolder.start(configJson, VpnSocketProtector(this))
+```
+
+Every outbound socket is created with a `net.Dialer.Control` hook (or the
+vaydns resolver `DialerControl`) that invokes it, so tunneled DNS/DoT/DoH never
+loop back into the TUN device.
+
+## Clone lifecycle
+
+```
+Disabled ──enable──▶ Connecting ──ok──▶ Healthy
+                        │                 │ probe fails once
+                        │                 ▼
+                        │              Degraded ──probe fails twice──▶ Reconnecting
+                        │
+                        └─connect error──▶ Reconnecting ──5 failures──▶ Quarantined (60 s)
+```
+
+* Each clone has its own `context.Context`, `ssh.Client`, dnstt tunnel, backoff
+  timer and counters.
+* Health probes open a direct-tcpip channel to the keep-alive target; this
+  exercises DNS tunnel + SSH + remote forwarding.
+* Quarantine is per clone. Other clones continue routing new connections.
+* Existing channels on a degraded clone are only closed when that clone's SSH
+  transport is recycled.
+
+## Reconcile algorithm
+
+1. Resolve each `CloneSpec` with its profile, overrides and enabled resolvers.
+2. Hash the resolved clone config (SHA-256 of canonical JSON).
+3. Diff against the live map by clone id:
+   * same fingerprint → keep the running clone untouched;
+   * different fingerprint → stop only that clone, start a replacement;
+   * absent from new config → stop only that clone;
+   * new id → start a new clone.
+4. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
+5. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).
+
+Profile edits propagate automatically because resolved clones change
+fingerprints; untouched clones stay connected.
+
+## Balancing
+
+| Strategy | Selection |
+| --- | --- |
+| round_robin | Weighted ring of healthy clones |
+| least_conn | Minimum `activeConns` |
+| latency | Minimum `latency + activeConns*10` (unmeasured = 500 ms + load) |
+| failover | Minimum `priority`, then latency, then load |
+
+TCP connect attempts up to three distinct clones before failing. UDP uses a
+dedicated sticky pin (`udpgwManager.pinned`) and re-pins when the pin is not
+healthy.
+
+## SOCKS5
+
+* Greeting: version 5, no-auth.
+* Commands: CONNECT (0x01), UDP ASSOCIATE (0x03). BIND is rejected.
+* CONNECT: resolve nothing locally; pass `host:port` to SSH direct-tcpip so the
+  remote server resolves names. Successful reply uses `0.0.0.0:0`.
+* UDP ASSOCIATE: reply carries the loopback relay address/port. Datagrams follow
+  RFC 1928 (`RSV RSV FRAG ATYP ADDR PORT DATA`); FRAG != 0 is dropped.
+* One shared loopback UDP socket; replies are sent back to the most recent
+  client source address (single hev client per device).
+* Byte counters are attached to the clone carrying the stream
+  (`countingConn`), so per-clone TX/RX is exact for proxied traffic.
+
+## UDPGW wire format
+
+badvpn `udpgw` framing:
+
+```
+packetproto: uint16 little-endian length of the following payload
+payload:     flags(1) | conid(2 little-endian) | address | udp bytes
+address:     IPv4(4) + port(2, big-endian)  or  IPv6(16) + port(2)
+flags:       KEEPALIVE=1 REBIND=2 DNS=4 IPV6=8
+```
+
+The manager keeps one SSH channel to `udpgwRemote` (default
+`127.0.0.1:7300`) per pinned clone, allocates a `conid` per destination, sends
+keepalives every 20 s, and recycles the channel on error. Replies are wrapped in
+SOCKS5 UDP datagrams and returned to the TUN client. The optional local listener
+on `127.0.0.1:7300` forwards raw udpgw TCP sessions to the pinned clone.
+
+## Telemetry
+
+`Snapshot()` is polled every 800 ms and returns:
+
+```
+running, startedAtMs, strategy, socksAddr,
+healthy, active, total,
+totalTxBytes, totalRxBytes, txBps, rxBps, activeConns, totalConns,
+udpgw { enabled, pinnedCloneId, pinnedCloneName, datagrams, failovers,
+        activeSessions, localAddr, lastError },
+clones [ id, name, profileId, domain, state, enabled, priority, weight,
+         resolver, latencyMs, txBytes, rxBytes, txBps, rxBps,
+         activeConns, totalConns, failures, lastError, uptimeMs ]
+```
+
+BPS is derived from counter deltas against the previous snapshot; `ResetStats`
+resets counters and rate baselines without touching transports.
+
+Kotlin merges hev TUN counters (`TXPkts, TXBytes, RXPkts, RXBytes`) so the
+Dashboard can show all-app traffic while per-clone rows show proxied traffic.
+
+## Failures and guarantees
+
+* A failing clone never cancels the engine or the VpnService.
+* `Stop` is idempotent and cancels the engine context before closing clones,
+  listeners and sessions.
+* VpnService start/stop is serialised with a `Mutex`; `onRevoke` performs the same
+  cleanup path as a user disconnect.
+* Network changes call `NotifyNetworkChange()`, which drops stale backoff timers
+  and reconnects that clone promptly.
+* All buffers are bounded: log ring 900 (Go) / 1500 (UI), UDPGW destinations 512,
+  SOCKS connections `MaxConns`, KCP queue 512.

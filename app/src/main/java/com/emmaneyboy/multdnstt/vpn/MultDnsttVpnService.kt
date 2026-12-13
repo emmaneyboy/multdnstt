@@ -1,0 +1,367 @@
+package com.emmaneyboy.multdnstt.vpn
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.core.app.NotificationCompat
+import com.emmaneyboy.multdnstt.MainActivity
+import com.emmaneyboy.multdnstt.R
+import com.emmaneyboy.multdnstt.data.LogRepository
+import com.emmaneyboy.multdnstt.engine.EngineHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+
+/**
+ * Foreground VpnService. It owns the TUN file descriptor, the Go engine and
+ * hev-socks5-tunnel. All start/stop transitions are serialised through a
+ * mutex so rapid toggles or a revocation cannot race.
+ */
+class MultDnsttVpnService : VpnService() {
+
+    companion object {
+        const val ACTION_START = "com.emmaneyboy.multdnstt.action.START"
+        const val ACTION_STOP = "com.emmaneyboy.multdnstt.action.STOP"
+        const val EXTRA_ENGINE_CONFIG = "engine_config"
+        const val EXTRA_SPLIT_MODE = "split_mode"
+        const val EXTRA_PACKAGES = "packages"
+        const val EXTRA_MTU = "mtu"
+        const val EXTRA_SOCKS_PORT = "socks_port"
+        const val EXTRA_LOG_LEVEL = "log_level"
+
+        const val CHANNEL_ID = "vpn_status"
+        private const val NOTIFICATION_ID = 0x4D44
+        private const val TUN_ADDRESS = "10.1.10.1"
+        private const val TUN_ADDRESS6 = "fd00:2:fd00:1::1"
+        private const val TUN_DNS = "1.1.1.1"
+        private const val TUN_PREFIX = 30
+        private const val TUN_PREFIX6 = 64
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectMutex = Mutex()
+
+    private var tun: ParcelFileDescriptor? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var foreground = false
+
+    @Volatile
+    private var active = false
+
+    @Volatile
+    private var stopRequested = false
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                scope.launch { stopTunnel() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_START -> {
+                val config = intent.getStringExtra(EXTRA_ENGINE_CONFIG)
+                if (config.isNullOrBlank()) {
+                    LogRepository.local("error", "vpn", "start requested without engine config")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "all"
+                val packages = intent.getStringArrayListExtra(EXTRA_PACKAGES) ?: arrayListOf()
+                val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
+                val socksPort = intent.getIntExtra(EXTRA_SOCKS_PORT, 10808)
+                val logLevel = intent.getStringExtra(EXTRA_LOG_LEVEL) ?: "info"
+                stopRequested = false
+                startInForeground("Connecting…", "Bringing up dnstt clones")
+                scope.launch { connect(config, splitMode, packages, mtu, socksPort, logLevel) }
+                return START_NOT_STICKY
+            }
+
+            null -> {
+                if (!active) stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private suspend fun connect(
+        engineConfig: String,
+        splitMode: String,
+        packages: List<String>,
+        mtu: Int,
+        socksPort: Int,
+        logLevel: String,
+    ) {
+        connectMutex.withLock {
+            if (active) return
+            if (stopRequested) {
+                stopRequested = false
+                stopSelf()
+                return
+            }
+            try {
+                VpnController.report(VpnState.Connecting)
+                LogRepository.local("info", "vpn", "preparing TUN (mtu=$mtu, split=$splitMode)")
+
+                val builder = VpnService.Builder()
+                    .setSession("multdnstt")
+                    .setMtu(mtu.coerceIn(1280, 8500))
+                    .addAddress(TUN_ADDRESS, TUN_PREFIX)
+                    .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute("::", 0)
+                    .addDnsServer(TUN_DNS)
+                    .addDnsServer("8.8.8.8")
+                    .setBlocking(false)
+
+                applySplitTunnel(builder, splitMode, packages)
+
+                val pfd = builder.establish()
+                    ?: error("VpnService.establish() returned null (permission revoked?)")
+                tun = pfd
+                LogRepository.local("info", "vpn", "TUN established (fd=${pfd.fd})")
+
+                EngineHolder.start(engineConfig, VpnSocketProtector(this))
+                LogRepository.local("info", "vpn", "Go engine started")
+
+                val configFile = writeHevConfig(socksPort, mtu, logLevel)
+                if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
+                    error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
+                }
+                LogRepository.local("info", "hev", "tun2socks attached to fd ${pfd.fd}")
+
+                active = true
+                registerNetworkCallback()
+
+                val snapshot = EngineHolder.snapshot()
+                val cloneCount = snapshot?.clones?.count { it.enabled } ?: 0
+                VpnController.report(VpnState.Connected(System.currentTimeMillis(), cloneCount))
+                updateNotification(
+                    "Connected",
+                    "$cloneCount clone(s) · socks 127.0.0.1:$socksPort",
+                )
+            } catch (t: Throwable) {
+                LogRepository.local(
+                    "error",
+                    "vpn",
+                    "connect failed: ${t.message ?: t.javaClass.simpleName}",
+                )
+                teardown()
+                VpnController.report(VpnState.Error(t.message ?: "Failed to start the VPN"))
+                stopSelf()
+            }
+        }
+    }
+
+    private suspend fun stopTunnel() {
+        stopRequested = true
+        connectMutex.withLock {
+            teardown()
+            VpnController.report(VpnState.Disconnected)
+            stopSelf()
+        }
+    }
+
+    private fun teardown() {
+        if (!active && tun == null && !foreground) return
+        active = false
+        LogRepository.local("info", "vpn", "tearing down tunnel")
+        unregisterNetworkCallback()
+        runCatching { HevTunnel.stop() }
+        EngineHolder.stop()
+        runCatching { tun?.close() }
+        tun = null
+        try {
+            if (foreground) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        } catch (_: Throwable) {
+        }
+        foreground = false
+    }
+
+    private fun applySplitTunnel(builder: VpnService.Builder, splitMode: String, packages: List<String>) {
+        val selected = packages.filter { it != packageName }.distinct()
+        when (splitMode) {
+            "only" -> {
+                if (selected.isEmpty()) {
+                    error("Only-selected split tunnelling needs at least one app")
+                }
+                selected.forEach { pkg ->
+                    runCatching { builder.addAllowedApplication(pkg) }
+                        .onFailure { LogRepository.local("warn", "vpn", "allow $pkg failed: ${it.message}") }
+                }
+            }
+
+            "bypass" -> {
+                // Mandatory self-exclusion: our own resolver traffic must never
+                // re-enter the tunnel.
+                builder.addDisallowedApplication(packageName)
+                selected.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                        .onFailure { LogRepository.local("warn", "vpn", "bypass $pkg failed: ${it.message}") }
+                }
+            }
+
+            else -> builder.addDisallowedApplication(packageName)
+        }
+    }
+
+    private fun writeHevConfig(socksPort: Int, mtu: Int, logLevel: String): File {
+        val hevLevel = if (logLevel in setOf("debug", "info", "warn", "error")) logLevel else "warn"
+        val yaml = buildString {
+            appendLine("tunnel:")
+            appendLine("  name: tun0")
+            appendLine("  mtu: ${mtu.coerceIn(1280, 8500)}")
+            appendLine("  multi-queue: false")
+            appendLine("socks5:")
+            appendLine("  address: 127.0.0.1")
+            appendLine("  port: $socksPort")
+            appendLine("  udp: 'udp'")
+            appendLine("misc:")
+            appendLine("  task-stack-size: 86016")
+            appendLine("  connect-timeout: 15000")
+            appendLine("  tcp-read-write-timeout: 300000")
+            appendLine("  udp-read-write-timeout: 60000")
+            appendLine("  max-session-count: 1024")
+            appendLine("  log-file: null")
+            appendLine("  log-level: $hevLevel")
+        }
+        val file = File(filesDir, "hev-socks5-tunnel.yml")
+        file.writeText(yaml)
+        return file
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                LogRepository.local("info", "vpn", "underlying network available")
+                EngineHolder.notifyNetworkChange()
+                runCatching { setUnderlyingNetworks(null) }
+            }
+
+            override fun onLost(network: Network) {
+                LogRepository.local("warn", "vpn", "underlying network lost; clones will reconnect")
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }.onFailure {
+            LogRepository.local("warn", "vpn", "network callback registration failed: ${it.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            (getSystemService(ConnectivityManager::class.java))?.unregisterNetworkCallback(cb)
+        }
+    }
+
+    private fun startInForeground(title: String, text: String) {
+        val notification = buildNotification(title, text)
+        if (!foreground) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            foreground = true
+        } else {
+            updateNotification(title, text)
+        }
+    }
+
+    private fun updateNotification(title: String, text: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.notify(NOTIFICATION_ID, buildNotification(title, text)) }
+    }
+
+    private fun buildNotification(title: String, text: String): android.app.Notification {
+        ensureChannel()
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, MultDnsttVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vpn)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openIntent)
+            .addAction(0, getString(R.string.notification_disconnect), stopIntent)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = getString(R.string.notification_channel_description)
+                    setShowBadge(false)
+                },
+            )
+        }
+    }
+
+    override fun onRevoke() {
+        LogRepository.local("warn", "vpn", "VPN permission revoked; cleaning up")
+        scope.launch { stopTunnel() }
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        active = false
+        unregisterNetworkCallback()
+        runCatching { HevTunnel.stop() }
+        EngineHolder.stop()
+        runCatching { tun?.close() }
+        tun = null
+        scope.cancel()
+        VpnController.report(VpnState.Disconnected)
+        super.onDestroy()
+    }
+
+    /** Passes every Go socket through VpnService.protect(). */
+    fun protectFd(fd: Int): Boolean = protect(fd)
+}

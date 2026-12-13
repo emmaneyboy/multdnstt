@@ -1,0 +1,452 @@
+package com.emmaneyboy.multdnstt.ui.dialogs
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.emmaneyboy.multdnstt.data.model.CloneOverrides
+import com.emmaneyboy.multdnstt.data.model.CloneSpec
+import com.emmaneyboy.multdnstt.data.model.Profile
+import com.emmaneyboy.multdnstt.data.model.ResolverEntry
+import com.emmaneyboy.multdnstt.ui.components.LabeledField
+import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
+import com.emmaneyboy.multdnstt.ui.components.NumberField
+import com.emmaneyboy.multdnstt.ui.components.ResolverChips
+
+@Composable
+private fun DialogColumn(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun ProfileDialog(
+    initial: Profile?,
+    resolvers: List<ResolverEntry>,
+    onDismiss: () -> Unit,
+    onSave: (Profile) -> Unit,
+) {
+    val base = initial ?: Profile()
+    var name by remember(initial) { mutableStateOf(base.name) }
+    var domain by remember(initial) { mutableStateOf(base.domain) }
+    var publicKey by remember(initial) { mutableStateOf(base.publicKey) }
+    var sshHost by remember(initial) { mutableStateOf(base.sshHost) }
+    var sshPort by remember(initial) { mutableStateOf(base.sshPort) }
+    var sshUser by remember(initial) { mutableStateOf(base.sshUser) }
+    var sshPassword by remember(initial) { mutableStateOf(base.sshPassword) }
+    var sshPrivateKey by remember(initial) { mutableStateOf(base.sshPrivateKey) }
+    var keepAlive by remember(initial) { mutableStateOf(base.keepAliveTarget) }
+    var notes by remember(initial) { mutableStateOf(base.notes) }
+    var resolverIds by remember(initial) { mutableStateOf(base.resolverIds) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "New profile" else "Edit profile") },
+        text = {
+            DialogColumn {
+                LabeledField("Profile name", name, { name = it }, placeholder = "Amsterdam A")
+                LabeledField(
+                    "dnstt tunnel domain",
+                    domain,
+                    { domain = it },
+                    placeholder = "t.example.com",
+                    supportingText = "Root of the delegated tunnel zone on the server",
+                )
+                LabeledField(
+                    "dnstt public key (hex)",
+                    publicKey,
+                    { publicKey = it },
+                    placeholder = "64 hex characters",
+                    supportingText = "The server's server.pub value",
+                )
+                HorizontalDivider()
+                Text("SSH transport", style = MaterialTheme.typography.labelLarge)
+                LabeledField("SSH host (server side)", sshHost, { sshHost = it }, placeholder = "127.0.0.1")
+                NumberField("SSH port", sshPort, { sshPort = it })
+                LabeledField("SSH user", sshUser, { sshUser = it }, placeholder = "root")
+                LabeledField("SSH password", sshPassword, { sshPassword = it }, isSecret = true)
+                LabeledField(
+                    "SSH private key (PEM/OpenSSH)",
+                    sshPrivateKey,
+                    { sshPrivateKey = it },
+                    singleLine = false,
+                    supportingText = "Optional; used instead of / in addition to the password",
+                )
+                HorizontalDivider()
+                LabeledField(
+                    "Keep-alive target override",
+                    keepAlive,
+                    { keepAlive = it },
+                    placeholder = "1.1.1.1:443",
+                    supportingText = "Leave empty to use the global keep-alive target",
+                )
+                LabeledField("Notes", notes, { notes = it }, singleLine = false)
+                Text("Default resolvers for clones", style = MaterialTheme.typography.labelLarge)
+                ResolverChips(
+                    resolvers = resolvers,
+                    selectedIds = resolverIds,
+                    onToggle = { id ->
+                        resolverIds = if (id in resolverIds) resolverIds - id else resolverIds + id
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank() && domain.isNotBlank() && publicKey.isNotBlank(),
+                onClick = {
+                    onSave(
+                        base.copy(
+                            name = name.trim(),
+                            domain = domain.trim(),
+                            publicKey = publicKey.trim(),
+                            sshHost = sshHost.trim(),
+                            sshPort = sshPort.coerceIn(1, 65535),
+                            sshUser = sshUser.trim().ifBlank { "root" },
+                            sshPassword = sshPassword,
+                            sshPrivateKey = sshPrivateKey,
+                            keepAliveTarget = keepAlive.trim(),
+                            notes = notes.trim(),
+                            resolverIds = resolverIds,
+                        ),
+                    )
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun ResolverDialog(
+    initial: ResolverEntry?,
+    onDismiss: () -> Unit,
+    onSave: (ResolverEntry) -> Unit,
+) {
+    val base = initial ?: ResolverEntry(type = "udp")
+    var name by remember(initial) { mutableStateOf(base.name) }
+    var address by remember(initial) { mutableStateOf(base.address) }
+    var type by remember(initial) { mutableStateOf(base.type) }
+    var enabled by remember(initial) { mutableStateOf(base.enabled) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "New resolver" else "Edit resolver") },
+        text = {
+            DialogColumn {
+                LabeledField("Name", name, { name = it }, placeholder = "Cloudflare")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("udp" to "UDP", "dot" to "DoT", "doh" to "DoH").forEach { (value, label) ->
+                        FilterChip(
+                            selected = type == value,
+                            onClick = { type = value },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                LabeledField(
+                    "Endpoint",
+                    address,
+                    { address = it },
+                    placeholder = when (type) {
+                        "doh" -> "https://cloudflare-dns.com/dns-query"
+                        "dot" -> "1.1.1.1:853"
+                        else -> "1.1.1.1:53"
+                    },
+                    supportingText = when (type) {
+                        "doh" -> "Full DoH URL (RFC 8484)"
+                        "dot" -> "host:853"
+                        else -> "host:53"
+                    },
+                )
+                LabeledSwitch("Enabled", "Disabled resolvers are never assigned", enabled, { enabled = it })
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = address.isNotBlank(),
+                onClick = {
+                    onSave(
+                        base.copy(
+                            name = name.trim().ifBlank { address.trim() },
+                            address = address.trim(),
+                            type = type,
+                            enabled = enabled,
+                        ),
+                    )
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun CloneDialog(
+    initial: CloneSpec,
+    profiles: List<Profile>,
+    resolvers: List<ResolverEntry>,
+    onDismiss: () -> Unit,
+    onSave: (CloneSpec) -> Unit,
+) {
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var profileId by remember(initial.id) { mutableStateOf(initial.profileId) }
+    var enabled by remember(initial.id) { mutableStateOf(initial.enabled) }
+    var priority by remember(initial.id) { mutableStateOf(initial.priority) }
+    var weight by remember(initial.id) { mutableStateOf(initial.weight) }
+    var resolverIds by remember(initial.id) { mutableStateOf(initial.resolverIds) }
+    var overrides by remember(initial.id) { mutableStateOf(initial.overrides) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit clone") },
+        text = {
+            DialogColumn {
+                LabeledField("Clone name", name, { name = it })
+                Text("Parent profile", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    profiles.forEach { profile ->
+                        FilterChip(
+                            selected = profile.id == profileId,
+                            onClick = { profileId = profile.id },
+                            label = { Text(profile.name) },
+                        )
+                    }
+                }
+                LabeledSwitch("Enabled", "Disabled clones stay configured but idle", enabled, { enabled = it })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        label = "Priority (lower wins)",
+                        value = priority,
+                        onValueChange = { priority = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                    NumberField(
+                        label = "Weight",
+                        value = weight,
+                        onValueChange = { weight = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text("Assigned resolvers", style = MaterialTheme.typography.labelLarge)
+                ResolverChips(resolvers, resolverIds) { id ->
+                    resolverIds = if (id in resolverIds) resolverIds - id else resolverIds + id
+                }
+                HorizontalDivider()
+                Text("Overrides", style = MaterialTheme.typography.labelLarge)
+                LabeledField("Domain override", overrides.domain, { overrides = overrides.copy(domain = it) })
+                LabeledField("Public key override", overrides.publicKey, { overrides = overrides.copy(publicKey = it) })
+                LabeledField("SSH host override", overrides.sshHost, { overrides = overrides.copy(sshHost = it) })
+                NumberField("SSH port override (0 = inherit)", overrides.sshPort, {
+                    overrides = overrides.copy(sshPort = it)
+                })
+                LabeledField("SSH user override", overrides.sshUser, { overrides = overrides.copy(sshUser = it) })
+                LabeledField("SSH password override", overrides.sshPassword, {
+                    overrides = overrides.copy(sshPassword = it)
+                }, isSecret = true)
+                LabeledField("Keep-alive target override", overrides.keepAliveTarget, {
+                    overrides = overrides.copy(keepAliveTarget = it)
+                })
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank() && profileId.isNotBlank(),
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            name = name.trim(),
+                            profileId = profileId,
+                            enabled = enabled,
+                            priority = priority.coerceAtLeast(1),
+                            weight = weight.coerceIn(1, 10),
+                            resolverIds = resolverIds,
+                            overrides = overrides,
+                        ),
+                    )
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun AddCloneDialog(
+    profiles: List<Profile>,
+    defaultProfileId: String?,
+    onDismiss: () -> Unit,
+    onAdd: (profileId: String, count: Int) -> Unit,
+) {
+    var profileId by remember { mutableStateOf(defaultProfileId ?: profiles.firstOrNull()?.id.orEmpty()) }
+    var count by remember { mutableStateOf(1) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Spawn clones") },
+        text = {
+            DialogColumn {
+                Text("Source profile", style = MaterialTheme.typography.labelLarge)
+                profiles.forEach { profile ->
+                    FilterChip(
+                        selected = profile.id == profileId,
+                        onClick = { profileId = profile.id },
+                        label = { Text(profile.name.ifBlank { profile.domain }) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Clone count", modifier = Modifier.weight(1f))
+                    IconButton(onClick = { count = (count - 1).coerceAtLeast(1) }) {
+                        Icon(Icons.Filled.Remove, contentDescription = "Decrease")
+                    }
+                    Text(count.toString(), style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { count = (count + 1).coerceAtMost(20) }) {
+                        Icon(Icons.Filled.Add, contentDescription = "Increase")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = profileId.isNotBlank(),
+                onClick = { onAdd(profileId, count) },
+            ) { Text("Spawn") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun OverridesDialog(
+    title: String,
+    initial: CloneOverrides,
+    onDismiss: () -> Unit,
+    onSave: (CloneOverrides) -> Unit,
+) {
+    var overrides by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$title overrides") },
+        text = {
+            DialogColumn {
+                LabeledField("Domain", overrides.domain, { overrides = overrides.copy(domain = it) })
+                LabeledField("Public key", overrides.publicKey, { overrides = overrides.copy(publicKey = it) })
+                LabeledField("SSH host", overrides.sshHost, { overrides = overrides.copy(sshHost = it) })
+                NumberField("SSH port (0 = inherit)", overrides.sshPort, {
+                    overrides = overrides.copy(sshPort = it)
+                })
+                LabeledField("SSH user", overrides.sshUser, { overrides = overrides.copy(sshUser = it) })
+                LabeledField("SSH password", overrides.sshPassword, { overrides = overrides.copy(sshPassword = it) }, isSecret = true)
+                LabeledField("SSH private key", overrides.sshPrivateKey, {
+                    overrides = overrides.copy(sshPrivateKey = it)
+                }, singleLine = false)
+                LabeledField("Keep-alive target", overrides.keepAliveTarget, {
+                    overrides = overrides.copy(keepAliveTarget = it)
+                })
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(overrides) }) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun ImportDialog(
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit,
+) {
+    var raw by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import configuration") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = raw,
+                    onValueChange = { raw = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp),
+                    label = { Text("Paste JSON or multdnstt://config/… string") },
+                    minLines = 6,
+                    maxLines = 12,
+                )
+                Text(
+                    "Importing replaces the current profiles, resolvers and clones after validation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = raw.isNotBlank(), onClick = { onImport(raw) }) { Text("Import") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun CountStepper(
+    value: Int,
+    onChange: (Int) -> Unit,
+    min: Int = 0,
+    max: Int = 20,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { onChange((value - 1).coerceAtLeast(min)) }) {
+            Icon(Icons.Filled.Remove, contentDescription = "Decrease")
+        }
+        Text(value.toString(), style = MaterialTheme.typography.titleMedium)
+        IconButton(onClick = { onChange((value + 1).coerceAtMost(max)) }) {
+            Icon(Icons.Filled.Add, contentDescription = "Increase")
+        }
+    }
+}
