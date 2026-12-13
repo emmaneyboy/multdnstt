@@ -57,10 +57,6 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: Test Go core
-        working-directory: go
-        run: go test ./...
-
       - name: Install Android SDK / NDK
         run: |
           set -euo pipefail
@@ -144,6 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           go mod tidy
+          go test ./...
           go get golang.org/x/mobile/bind@latest
 
           export GOBIN="$RUNNER_TEMP/go-bin"
