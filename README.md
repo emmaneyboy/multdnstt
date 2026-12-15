@@ -259,7 +259,7 @@ one in the fallback pool.
 
 ### Resolvers
 Reusable resolver list with UDP, DoT and DoH entries. Presets (Cloudflare,
-Google, Quad9, AdGuard) can be added in one tap. Enable/disable, edit or delete
+Google, Quad9, AdGuard, GLO 1-4) can be added in one tap. Enable/disable, edit or delete
 entries; deletions are removed from profile/clone assignments. A clone normally
 prefers one randomly assigned resolver from its profile's list and keeps the
 others as fallbacks; a manual edit can reorder or extend that pool. The engine

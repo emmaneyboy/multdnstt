@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
@@ -73,18 +74,17 @@ fun ResolversScreen(vm: MainViewModel) {
                 val presets = vm.availablePresets()
                 if (presets.isNotEmpty()) {
                     Text("Quick presets", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.take(3).forEach { preset ->
-                            OutlinedButton(onClick = { vm.addPresets(listOf(preset)) }) {
-                                Text(preset.name)
+                    presets.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { preset ->
+                                OutlinedButton(
+                                    onClick = { vm.addPresets(listOf(preset)) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(preset.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.drop(3).take(3).forEach { preset ->
-                            OutlinedButton(onClick = { vm.addPresets(listOf(preset)) }) {
-                                Text(preset.name)
-                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
