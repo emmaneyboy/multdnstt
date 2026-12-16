@@ -48,14 +48,19 @@ android {
         // hundreds of unused translations.
         resourceConfigurations += listOf("en")
 
-        ndk {
-            // arm64-v8a only: the gomobile targets, hev staging step and ABI
-            // filters must all agree. Keeping one ABI drastically reduces APK
-            // size and build time.
-            abiFilters += listOf("arm64-v8a")
-        }
-
         buildConfigField("String", "GO_CORE_VERSION", "\"1.0.0\"")
+    }
+
+    // Produce one APK per ABI plus a universal APK that contains every ABI.
+    // The gomobile AAR (built in CI) and the staged hev-socks5-tunnel natives
+    // must provide the same four ABIs.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {

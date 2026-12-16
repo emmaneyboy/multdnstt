@@ -14,7 +14,8 @@ concurrency:
 
 env:
   GO_VERSION: 'stable'
-  GOMOBILE_TARGETS: 'android/arm64'
+  GOMOBILE_TARGETS: 'android/arm,android/arm64,android/386,android/amd64'
+  ANDROID_ABIS: 'arm64-v8a armeabi-v7a x86 x86_64'
   ANDROID_API: '24'
   HEV_VERSION: '2.21.0'
   GRADLE_VERSION: '8.10.2'
@@ -99,7 +100,9 @@ jobs:
       - name: Stage hev-socks5-tunnel native libraries
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/jniLibs/arm64-v8a
+          for ABI in $ANDROID_ABIS; do
+            mkdir -p "app/src/main/jniLibs/$ABI"
+          done
 
           build_from_source() {
             rm -rf "$RUNNER_TEMP/hev" "$RUNNER_TEMP/hev-build"
@@ -113,29 +116,36 @@ jobs:
                 NDK_PROJECT_PATH=. \
                 APP_BUILD_SCRIPT=./jni/Android.mk \
                 APP_PLATFORM=android-${ANDROID_API} \
-                APP_ABI="arm64-v8a" \
+                APP_ABI="$ANDROID_ABIS" \
                 APP_CFLAGS="-O3 -DANDROID"
             ) || return 1
-            cp "$RUNNER_TEMP/hev-build/libs/arm64-v8a/libhev-socks5-tunnel.so" \
-              "app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so" || return 1
+            for ABI in $ANDROID_ABIS; do
+              cp "$RUNNER_TEMP/hev-build/libs/$ABI/libhev-socks5-tunnel.so" \
+                "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so" || return 1
+            done
             return 0
           }
 
           download_prebuilt() {
             BASE="https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_VERSION}"
-            curl -fsSL --retry 3 --retry-delay 2 -o app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so \
-              "$BASE/hev-socks5-tunnel-android-arm64-v8a"
+            for ABI in $ANDROID_ABIS; do
+              curl -fsSL --retry 3 --retry-delay 2 \
+                -o "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so" \
+                "$BASE/hev-socks5-tunnel-android-$ABI" || return 1
+            done
           }
 
           if ( build_from_source ); then
-            echo "Built hev-socks5-tunnel ${HEV_VERSION} from source (android-${ANDROID_API}, arm64-v8a, JNI enabled)."
+            echo "Built hev-socks5-tunnel ${HEV_VERSION} from source (android-${ANDROID_API}, all ABIs, JNI enabled)."
           else
-            echo "Source build failed; falling back to official prebuilt arm64-v8a natives."
+            echo "Source build failed; falling back to official prebuilt natives for all ABIs."
             download_prebuilt
           fi
 
-          test -s "app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
-          file "app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
+          for ABI in $ANDROID_ABIS; do
+            test -s "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so"
+            file "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so"
+          done
 
       - name: Verify vendored original dnstt
         run: |
@@ -184,8 +194,8 @@ jobs:
           unzip -l "$RUNNER_TEMP/aar-check/classes.jar" | grep -q 'com/emmaneyboy/multdnstt/core/Core.class'
           unzip -l "$RUNNER_TEMP/aar-check/classes.jar" | grep -q 'com/emmaneyboy/multdnstt/core/Engine.class'
           unzip -l "$RUNNER_TEMP/aar-check/classes.jar" | grep -q 'com/emmaneyboy/multdnstt/core/SocketProtector.class'
-          unzip -l "$AAR" | grep -q 'jni/arm64-v8a/libgojni.so'
-          echo "gomobile bindings verified."
+          for ABI in $ANDROID_ABIS; do unzip -l "$AAR" | grep -q "jni/$ABI/libgojni.so"; done
+          echo "gomobile bindings verified for all ABIs."
 
       - name: Generate Gradle wrapper
         run: |
@@ -235,16 +245,24 @@ jobs:
             -PversionName="$VERSION_NAME" \
             -PversionCode="$VERSION_CODE"
 
-      - name: Verify APK signature
+      - name: Verify APK signatures
         run: |
+          set -euo pipefail
           APKSIGNER="$(find "${ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n1)"
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          for APK in app/build/outputs/apk/release/*.apk; do
+            "$APKSIGNER" verify --print-certs "$APK"
+          done
 
       - name: Collect release artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/multdnstt-${VERSION_NAME}.apk"
+          for ABI in $ANDROID_ABIS; do
+            cp "app/build/outputs/apk/release/app-${ABI}-release.apk" \
+              "dist/multdnstt-${VERSION_NAME}-${ABI}.apk"
+          done
+          cp app/build/outputs/apk/release/app-universal-release.apk \
+            "dist/multdnstt-${VERSION_NAME}-universal.apk"
           cp app/build/outputs/bundle/release/app-release.aab "dist/multdnstt-${VERSION_NAME}.aab"
           ls -lh dist
 
