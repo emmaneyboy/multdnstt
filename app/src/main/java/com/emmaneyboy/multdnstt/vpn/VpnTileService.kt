@@ -66,7 +66,7 @@ class VpnTileService : TileService() {
     private fun updateTile(state: VpnState) {
         val tile = qsTile ?: return
         val label = when (state) {
-            is VpnState.Connected -> "Connected"
+            is VpnState.Connected -> if (state.viaLink) "Connected via link" else "Connected"
             VpnState.Connecting -> "Connecting…"
             is VpnState.Error -> "Error"
             else -> "Disconnected"

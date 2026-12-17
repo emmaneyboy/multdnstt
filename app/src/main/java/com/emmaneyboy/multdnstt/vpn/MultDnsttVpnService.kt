@@ -307,7 +307,16 @@ class MultDnsttVpnService : VpnService() {
 
                 val snapshot = EngineHolder.snapshot()
                 val cloneCount = snapshot?.clones?.count { it.enabled } ?: 0
-                VpnController.report(VpnState.Connected(System.currentTimeMillis(), cloneCount))
+                val remote = launch.remote
+                VpnController.report(
+                    VpnState.Connected(
+                        since = System.currentTimeMillis(),
+                        cloneCount = cloneCount,
+                        viaLink = remote != null,
+                        remoteHost = remote?.host.orEmpty(),
+                        remotePort = remote?.port ?: 0,
+                    ),
+                )
                 updateLiveNotification()
             } catch (t: Throwable) {
                 LogRepository.local(
@@ -534,11 +543,15 @@ class MultDnsttVpnService : VpnService() {
         if (active && enabled != null && current is VpnState.Connected && current.cloneCount != enabled) {
             // Keep the UI's connected-clone count in sync when clones are
             // added/removed after the initial connection.
-            VpnController.report(VpnState.Connected(current.since, enabled))
+            VpnController.report(current.copy(cloneCount = enabled))
         }
-        val title = if (active) "Connected" else "Connecting…"
-        val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
         val remote = lastLaunch?.remote
+        val title = when {
+            active && remote != null -> "Connected via link"
+            active -> "Connected"
+            else -> "Connecting…"
+        }
+        val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
         val text = if (remote != null) {
             "↑ ${formatRate(up)}   ↓ ${formatRate(down)} · via ${remote.host}:${remote.port}"
         } else {

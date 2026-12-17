@@ -20,7 +20,13 @@ sealed interface VpnState {
         override val isActive: Boolean = true
     }
 
-    data class Connected(val since: Long, val cloneCount: Int) : VpnState {
+    data class Connected(
+        val since: Long,
+        val cloneCount: Int,
+        val viaLink: Boolean = false,
+        val remoteHost: String = "",
+        val remotePort: Int = 0,
+    ) : VpnState {
         override val isActive: Boolean = true
     }
 

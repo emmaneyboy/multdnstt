@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
-import com.emmaneyboy.multdnstt.data.model.ShareSettings
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.SshCipher
 import com.emmaneyboy.multdnstt.data.model.Strategy
@@ -59,13 +58,11 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     val context = LocalContext.current
 
     var draft by remember(settings) { mutableStateOf(settings) }
-    var shareDraft by remember(settings.share) { mutableStateOf(settings.share) }
     var showRestore by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
     val draftDirty = draft != settings
-    val shareDirty = shareDraft != settings.share
     val dnsDirty = draft.dns1.trim() != settings.dns1 || draft.dns2.trim() != settings.dns2
     val tunnelDirty = draft.copy(dns1 = settings.dns1, dns2 = settings.dns2) != settings
     // Shared by the Tunnel and Transport cards: both persist the same engine
@@ -397,61 +394,6 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
         }
 
         item {
-            SectionCard(
-                title = "Hotshare (LAN SOCKS5 + HTTP)",
-                subtitle = "Off keeps SOCKS5 loopback-only. On binds 0.0.0.0:${settings.socksPort} while the VPN is connected so Wi-Fi/hotspot devices can use it.",
-            ) {
-                LabeledSwitch(
-                    title = "Enable Hotshare",
-                    subtitle = "Share the existing SOCKS5 balancer with other devices. udpgw stays loopback-only.",
-                    checked = shareDraft.enabled,
-                    onCheckedChange = { shareDraft = shareDraft.copy(enabled = it) },
-                )
-                LabeledSwitch(
-                    title = "Also share HTTP proxy (same port)",
-                    subtitle = "Accepts http:// proxy clients and HTTPS CONNECT on the same shared port with the same optional auth. " +
-                        "UDP relay remains SOCKS5-only.",
-                    checked = shareDraft.httpEnabled,
-                    onCheckedChange = { shareDraft = shareDraft.copy(httpEnabled = it) },
-                )
-                Text("Authentication", style = MaterialTheme.typography.labelLarge)
-                ChoiceChips(
-                    options = listOf("none" to "No auth", "userpass" to "Username & password"),
-                    selected = shareDraft.authMode,
-                    onSelect = { shareDraft = shareDraft.copy(authMode = it) },
-                )
-                if (shareDraft.authMode == "userpass") {
-                    LabeledField(
-                        "Username",
-                        shareDraft.username,
-                        { shareDraft = shareDraft.copy(username = it) },
-                    )
-                    LabeledField(
-                        "Password",
-                        shareDraft.password,
-                        { shareDraft = shareDraft.copy(password = it) },
-                        isSecret = true,
-                    )
-                }
-                Text(
-                    "The share URL/QR is generated with the current Wi-Fi or hotspot IPv4 address. HTTP proxy and SOCKS5 share the same port and credentials. Anyone with the URL can use the tunnel, so enable auth on untrusted networks.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = shareDirty,
-                        onClick = { vm.applyShareSettings(shareDraft) },
-                    ) { Text("Apply Hotshare") }
-                    OutlinedButton(
-                        enabled = shareDirty,
-                        onClick = { shareDraft = settings.share },
-                    ) { Text("Discard") }
-                }
-            }
-        }
-
-        item {
             SectionCard(title = "Battery & resilience") {
                 LabeledSwitch(
                     title = "Automatic reconnect",
@@ -566,7 +508,6 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
             onConfirm = {
                 vm.restoreDefaults()
                 draft = AppSettings()
-                shareDraft = ShareSettings()
             },
             onDismiss = { showRestore = false },
         )

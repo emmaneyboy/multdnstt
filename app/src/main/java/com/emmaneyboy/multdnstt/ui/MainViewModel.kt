@@ -670,6 +670,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Runs a focused reachability probe for one tunnel clone (Home diagnose action). */
+    fun runPingClone(cloneId: String) {
+        if (_pinging.value) return
+        if (EngineHolder.current() == null) {
+            message("Connect the VPN before running diagnostics")
+            return
+        }
+        val target = repo.state.value.settings.keepAliveTarget
+        viewModelScope.launch {
+            _pinging.value = true
+            val report = withContext(Dispatchers.IO) {
+                EngineHolder.ping(
+                    PingRequest(
+                        cloneId = cloneId,
+                        target = target.trim(),
+                        timeoutMs = 8000,
+                        includeResolvers = false,
+                    ),
+                )
+            }
+            _pingReport.value = report
+            _pinging.value = false
+            if (report == null) message("Diagnostics unavailable")
+        }
+    }
+
     fun reprobeResolvers() {
         if (_resolversProbing.value) return
         if (EngineHolder.current() == null) {

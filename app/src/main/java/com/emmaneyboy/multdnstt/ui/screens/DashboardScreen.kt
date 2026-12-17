@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
@@ -25,13 +30,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,8 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.engine.PingClone
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.StateChip
 import com.emmaneyboy.multdnstt.ui.components.StatusPill
 import com.emmaneyboy.multdnstt.ui.components.connectionStatus
 import com.emmaneyboy.multdnstt.ui.dialogs.ProfileDialog
@@ -50,6 +60,7 @@ import com.emmaneyboy.multdnstt.ui.navigation.Routes
 import com.emmaneyboy.multdnstt.util.formatBytes
 import com.emmaneyboy.multdnstt.util.formatDuration
 import com.emmaneyboy.multdnstt.util.formatRate
+import com.emmaneyboy.multdnstt.util.formatRtt
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
 @Composable
@@ -79,7 +90,11 @@ fun DashboardScreen(
         }
         Box(modifier = Modifier.weight(1f)) {
             if (mode == 1) {
-                JoinScreen(vm = vm, onConnectLink = onConnectLink)
+                JoinScreen(
+                    vm = vm,
+                    onConnectLink = onConnectLink,
+                    onToggleVpn = onToggleVpn,
+                )
             } else {
                 TunnelHome(vm = vm, onNavigate = onNavigate, onToggleVpn = onToggleVpn)
             }
@@ -96,6 +111,8 @@ private fun TunnelHome(
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val pingReport by vm.pingReport.collectAsStateWithLifecycle()
+    val pinging by vm.pinging.collectAsStateWithLifecycle()
 
     val snapshot = telemetry.engine
     val usingTun = telemetry.tunRunning
@@ -105,18 +122,31 @@ private fun TunnelHome(
     val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
     val status = connectionStatus(vpnState, telemetry)
     val connected = vpnState is VpnState.Connected
-    val cloneSnapshots = snapshot.clones
-    val healthyCount = cloneSnapshots.count { it.state == "healthy" }
-    val tunnelTotal = if (cloneSnapshots.isNotEmpty()) cloneSnapshots.size else state.clones.size
+    val cloneSnapshots = snapshot.clones.associateBy { it.id }
+    val healthyCount = snapshot.clones.count { it.state == "healthy" }
+    val tunnelTotal = if (snapshot.clones.isNotEmpty()) snapshot.clones.size else state.clones.size
+
+    val cloneDiagnostics = remember { mutableStateMapOf<String, PingClone>() }
+    LaunchedEffect(pingReport) {
+        pingReport?.clones?.forEach { result -> cloneDiagnostics[result.id] = result }
+    }
 
     val currentVpn = vpnState
     val statusLine = when (currentVpn) {
         is VpnState.Connected -> {
             val up = formatDuration(System.currentTimeMillis() - currentVpn.since)
-            if (status.label == "Degraded") {
-                "$healthyCount of $tunnelTotal healthy · up for $up"
-            } else {
-                "Up for $up · ${currentVpn.cloneCount} tunnel(s)"
+            when {
+                currentVpn.viaLink -> {
+                    val host = if (currentVpn.remoteHost.isNotBlank()) {
+                        "${currentVpn.remoteHost}:${currentVpn.remotePort}"
+                    } else {
+                        "shared link"
+                    }
+                    "Connected via shared link $host · up for $up"
+                }
+
+                status.label == "Degraded" -> "$healthyCount of $tunnelTotal healthy · up for $up"
+                else -> "Up for $up · ${currentVpn.cloneCount} tunnel(s)"
             }
         }
 
@@ -149,7 +179,10 @@ private fun TunnelHome(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(label = status.label, tone = status.tone)
+                        StatusPill(
+                            label = if (status.viaLink) "Connected via link" else status.label,
+                            tone = status.tone,
+                        )
                         Spacer(Modifier.weight(1f))
                         if (vpnState is VpnState.Connecting) {
                             CircularProgressIndicator(
@@ -206,7 +239,7 @@ private fun TunnelHome(
                     if (state.clones.isNotEmpty()) {
                         FilterChip(
                             selected = connected && healthyCount == tunnelTotal && tunnelTotal > 0,
-                            onClick = { onNavigate(Routes.CLONES) },
+                            onClick = { onNavigate(Routes.TUNNELS_DETAIL) },
                             label = {
                                 Text("$healthyCount of $tunnelTotal healthy")
                             },
@@ -226,6 +259,128 @@ private fun TunnelHome(
 
         if (state.profiles.isEmpty() || state.clones.isEmpty()) {
             item { FirstRunCard(vm = vm, onToggleVpn = onToggleVpn) }
+        }
+
+        if (state.clones.isNotEmpty()) {
+            item {
+                SectionCard(
+                    title = "Tunnels",
+                    subtitle = "${state.clones.count { it.enabled }} enabled · $healthyCount healthy",
+                    action = {
+                        Row {
+                            listOf(1, 3, 5).forEach { count ->
+                                TextButton(onClick = { vm.addClonesFromActive(count) }) { Text("+$count") }
+                            }
+                        }
+                    },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 288.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        state.clones.sortedBy { it.name }.forEach { spec ->
+                            val snap = cloneSnapshots[spec.id]
+                            val stateWire = snap?.state ?: if (spec.enabled) "stopped" else "disabled"
+                            val resolverName = snap?.resolver.orEmpty().ifBlank { "—" }
+                            val detail = buildString {
+                                append(resolverName)
+                                append(" · ")
+                                append(formatRtt(snap?.latencyMs ?: 0))
+                                val resolverState = snap?.resolverState.orEmpty()
+                                if (resolverState.isNotBlank()) {
+                                    append(" · ")
+                                    append(resolverState)
+                                }
+                                append(" · score ")
+                                append(snap?.score ?: 0)
+                            }
+                            val diag = cloneDiagnostics[spec.id]
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    StateChip(stateWire)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(spec.name, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        formatBytes(snap?.totalBytes ?: 0) + " · " +
+                                            formatRate((snap?.txBps ?: 0.0) + (snap?.rxBps ?: 0.0)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    TextButton(
+                                        onClick = { vm.runPingClone(spec.id) },
+                                        enabled = !pinging,
+                                    ) {
+                                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (pinging) "Diagnosing…" else "Diagnose")
+                                    }
+                                    if (stateWire != "healthy") {
+                                        TextButton(onClick = { vm.recoverClone(spec.id) }) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Recover")
+                                        }
+                                    }
+                                    val diagText = if (diag == null) {
+                                        ""
+                                    } else if (diag.ok) {
+                                        "Reachable · ${formatRtt(diag.rttMs)}"
+                                    } else {
+                                        diag.error.ifBlank { diag.lastError.ifBlank { "Unreachable" } }
+                                    }
+                                    if (diagText.isNotBlank()) {
+                                        Text(
+                                            diagText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (diag?.ok == true) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                        )
+                                    }
+                                }
+                                val lastError = snap?.lastError.orEmpty()
+                                if (lastError.isNotBlank()) {
+                                    Text(
+                                        lastError,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onNavigate(Routes.TUNNELS_DETAIL) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Manage tunnels") }
+                        OutlinedButton(
+                            onClick = { onNavigate(Routes.LOGS) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Live logs") }
+                    }
+                }
+            }
         }
 
         item { Spacer(Modifier.size(24.dp)) }

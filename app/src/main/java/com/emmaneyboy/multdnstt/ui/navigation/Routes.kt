@@ -3,6 +3,7 @@ package com.emmaneyboy.multdnstt.ui.navigation
 object Routes {
     const val DASHBOARD = "dashboard"
     const val CLONES = "clones"
+    const val TUNNELS_DETAIL = "tunnels_detail"
     const val PROFILES = "profiles"
     const val RESOLVERS = "resolvers"
     const val SHARE = "share"
@@ -17,6 +18,7 @@ object Routes {
     fun title(route: String?): String = when (route) {
         DASHBOARD -> "Home"
         CLONES -> "Tunnels"
+        TUNNELS_DETAIL -> "Tunnels"
         PROFILES -> "Profiles"
         RESOLVERS -> "Resolvers"
         SHARE -> "Share"

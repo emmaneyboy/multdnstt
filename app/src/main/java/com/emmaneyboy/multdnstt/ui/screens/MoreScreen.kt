@@ -63,7 +63,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
             SectionCard(title = "Tools", subtitle = "Diagnostics, logs and advanced settings.") {
                 ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-tunnel and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
                 ToolRow(Icons.Filled.List, "Live logs", "Filter, pause, copy and export", Routes.LOGS, onNavigate)
-                ToolRow(Icons.Filled.Settings, "Settings", "Strategy, MTU, DNS, Hotshare auth, transport", Routes.SETTINGS, onNavigate)
+                ToolRow(Icons.Filled.Settings, "Settings", "Strategy, MTU, DNS, transport and behaviour", Routes.SETTINGS, onNavigate)
             }
         }
         item {

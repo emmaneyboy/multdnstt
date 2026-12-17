@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.StatusPill
+import com.emmaneyboy.multdnstt.ui.components.StatusTone
+import com.emmaneyboy.multdnstt.util.formatDuration
+import com.emmaneyboy.multdnstt.vpn.VpnState
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -48,12 +52,15 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 fun JoinScreen(
     vm: MainViewModel,
     onConnectLink: (String) -> Unit,
+    onToggleVpn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var link by rememberSaveable { mutableStateOf("") }
     val recent = state.recentLinks
+    val currentVpn = vpnState
 
     LazyColumn(
         modifier = modifier
@@ -61,6 +68,58 @@ fun JoinScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (currentVpn is VpnState.Connected) {
+            item {
+                SectionCard(
+                    title = if (currentVpn.viaLink) "Connected via shared link" else "Connected via local tunnel",
+                    subtitle = if (currentVpn.viaLink) {
+                        val host = if (currentVpn.remoteHost.isNotBlank()) {
+                            "${currentVpn.remoteHost}:${currentVpn.remotePort}"
+                        } else {
+                            "shared proxy"
+                        }
+                        "Proxy: $host"
+                    } else {
+                        "dnstt profile tunnel is active"
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusPill(
+                            label = if (currentVpn.viaLink) "Connected via link" else "Connected",
+                            tone = StatusTone.Healthy,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "up ${formatDuration(System.currentTimeMillis() - currentVpn.since)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        if (currentVpn.viaLink) {
+                            "This phone is routing through another device's shared link, not its own dnstt tunnel."
+                        } else {
+                            "This phone is connected through its own dnstt tunnel, not a shared link."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onToggleVpn, modifier = Modifier.fillMaxWidth()) {
+                        Text("Disconnect")
+                    }
+                }
+            }
+        } else if (currentVpn is VpnState.Connecting) {
+            item {
+                SectionCard(title = "Connecting…", subtitle = "Establishing the VPN tunnel") {
+                    StatusPill(label = "Connecting…", tone = StatusTone.Info)
+                }
+            }
+        }
+
         item {
             SectionCard(
                 title = "Join a shared link",

@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,17 +37,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
+import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
-import com.emmaneyboy.multdnstt.ui.navigation.Routes
 import com.emmaneyboy.multdnstt.util.HotshareUrl
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
 @Composable
 fun ShareScreen(
     vm: MainViewModel,
-    onNavigate: (String) -> Unit,
     onToggleVpn: () -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -57,6 +58,8 @@ fun ShareScreen(
     val connected = vpnState is VpnState.Connected
     val snapshot = telemetry.engine
     var selectedTab by rememberSaveable { mutableStateOf(0) }
+    var shareDraft by remember(share) { mutableStateOf(share) }
+    val shareDirty = shareDraft != share
 
     LazyColumn(
         modifier = Modifier
@@ -163,20 +166,56 @@ fun ShareScreen(
         }
 
         item {
-            SectionCard(title = "Authentication") {
+            SectionCard(
+                title = "Share settings",
+                subtitle = "Protocol and authentication for the shared port.",
+            ) {
+                LabeledSwitch(
+                    title = "Also serve HTTP proxy",
+                    subtitle = "Accepts http:// proxy clients and HTTPS CONNECT on the same shared port with the same auth. UDP relay remains SOCKS5-only.",
+                    checked = shareDraft.httpEnabled,
+                    onCheckedChange = { shareDraft = shareDraft.copy(httpEnabled = it) },
+                )
+                Text("Authentication", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = listOf("none" to "No auth", "userpass" to "Username & password"),
+                    selected = shareDraft.authMode,
+                    onSelect = { shareDraft = shareDraft.copy(authMode = it) },
+                )
+                if (shareDraft.authMode == "userpass") {
+                    LabeledField(
+                        "Username",
+                        shareDraft.username,
+                        { shareDraft = shareDraft.copy(username = it) },
+                    )
+                    LabeledField(
+                        "Password",
+                        shareDraft.password,
+                        { shareDraft = shareDraft.copy(password = it) },
+                        isSecret = true,
+                    )
+                }
                 Text(
                     if (share.authMode == "userpass") {
                         "Username and password protection is enabled (${share.username.ifBlank { "no username" }})."
                     } else {
-                        "Sharing is open to anyone on this network. Add a username and password in Settings."
+                        "Sharing is open to anyone on this network. Add a username and password on untrusted networks."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(
-                    onClick = { onNavigate(Routes.SETTINGS) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Open Hotshare settings") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = shareDirty,
+                        onClick = { vm.applyShareSettings(shareDraft) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Apply") }
+                    OutlinedButton(
+                        enabled = shareDirty,
+                        onClick = { shareDraft = share },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Discard") }
+                }
             }
         }
 

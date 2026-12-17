@@ -180,8 +180,9 @@ fun AppRoot(
                 )
             }
             composable(Routes.CLONES) { ClonesScreen(vm) }
+            composable(Routes.TUNNELS_DETAIL) { ClonesScreen(vm) }
             composable(Routes.SHARE) {
-                ShareScreen(vm = vm, onNavigate = navigate, onToggleVpn = onToggleVpn)
+                ShareScreen(vm = vm, onToggleVpn = onToggleVpn)
             }
             composable(Routes.PROFILES) { ProfilesScreen(vm) }
             composable(Routes.RESOLVERS) { ResolversScreen(vm) }
