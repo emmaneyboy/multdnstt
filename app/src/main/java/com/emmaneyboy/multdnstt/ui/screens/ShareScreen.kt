@@ -56,6 +56,7 @@ fun ShareScreen(
     val share = state.settings.share
     val connected = vpnState is VpnState.Connected
     val snapshot = telemetry.engine
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
 
     LazyColumn(
         modifier = Modifier
@@ -127,7 +128,6 @@ fun ShareScreen(
                 add("SOCKS5" to socksUrl)
                 if (httpUrl != null) add("HTTP" to httpUrl)
             }
-            var selectedTab by rememberSaveable { mutableStateOf(0) }
             val tab = selectedTab.coerceIn(0, endpoints.lastIndex)
 
             item {

@@ -109,18 +109,19 @@ private fun TunnelHome(
     val healthyCount = cloneSnapshots.count { it.state == "healthy" }
     val tunnelTotal = if (cloneSnapshots.isNotEmpty()) cloneSnapshots.size else state.clones.size
 
-    val statusLine = when (vpnState) {
+    val currentVpn = vpnState
+    val statusLine = when (currentVpn) {
         is VpnState.Connected -> {
-            val up = formatDuration(System.currentTimeMillis() - vpnState.since)
+            val up = formatDuration(System.currentTimeMillis() - currentVpn.since)
             if (status.label == "Degraded") {
                 "$healthyCount of $tunnelTotal healthy · up for $up"
             } else {
-                "Up for $up · ${vpnState.cloneCount} tunnel(s)"
+                "Up for $up · ${currentVpn.cloneCount} tunnel(s)"
             }
         }
 
         VpnState.Connecting -> "Establishing tunnels and pinning UDP"
-        is VpnState.Error -> vpnState.message
+        is VpnState.Error -> currentVpn.message
         else -> {
             val active = state.profiles.firstOrNull { it.id == state.activeProfileId }
                 ?: state.profiles.firstOrNull()
