@@ -26,17 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,13 +56,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
+import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
@@ -126,97 +124,77 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (connected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(11.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                statusTitle,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                statusSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (snapshot.running) {
-                            Icon(
-                                Icons.Filled.Speed,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-
-                    if (vpnState is VpnState.Connecting) {
-                        androidx.compose.material3.LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
+            SectionCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = when {
+                            connected -> MaterialTheme.colorScheme.primary
+                            vpnState is VpnState.Error -> MaterialTheme.colorScheme.errorContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.size(80.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = null,
+                            tint = when {
+                                connected -> MaterialTheme.colorScheme.onPrimary
+                                vpnState is VpnState.Error -> MaterialTheme.colorScheme.onErrorContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(20.dp),
                         )
                     }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onToggleVpn,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                if (vpnState.isActive) Icons.Filled.Delete else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (vpnState.isActive) "Disconnect" else "Connect")
-                        }
-                        FilledTonalButton(
-                            onClick = { onNavigate(Routes.SPLIT) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(mode.label)
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(
-                            text = Strategy.fromWire(state.settings.strategy).label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "socks ${snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "MTU ${state.settings.mtu}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(statusTitle, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        statusSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
+
+                if (vpnState is VpnState.Connecting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                Button(
+                    onClick = onToggleVpn,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Icon(
+                        if (vpnState.isActive) Icons.Filled.Close else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (vpnState.isActive) "Disconnect" else "Connect")
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Split tunneling",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { onNavigate(Routes.SPLIT) }) { Text(mode.label) }
+                }
+                KeyValueRow("Strategy", Strategy.fromWire(state.settings.strategy).label)
+                KeyValueRow(
+                    "SOCKS",
+                    snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" },
+                    monospace = true,
+                )
+                KeyValueRow("MTU", state.settings.mtu.toString())
             }
         }
 
@@ -224,7 +202,17 @@ fun DashboardScreen(
             item {
                 var link by rememberSaveable { mutableStateOf("") }
                 val scanContext = LocalContext.current
-                SectionCard(title = "Use a shared link") {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                SectionCard(
+                    title = "Use a shared link",
+                    subtitle = "Connect through another device's Hotshare",
+                    action = {
+                        TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "Hide" else "Show")
+                        }
+                    },
+                ) {
+                    if (expanded) {
                     Text(
                         "Paste the socks5:// link from another device's Hotshare to route this phone " +
                             "through it, with no extra app. Uses the VPN, so all apps are covered.",
@@ -273,6 +261,7 @@ fun DashboardScreen(
                         ) {
                             Text("Connect via link")
                         }
+                    }
                     }
                 }
             }
@@ -393,36 +382,24 @@ fun DashboardScreen(
                 },
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile("TX / s", formatRate(txBps), Modifier.weight(1f))
-                    StatTile("RX / s", formatRate(rxBps), Modifier.weight(1f))
-                    StatTile("Total / s", formatRate(totalBps), Modifier.weight(1f))
+                    StatTile("Download", formatRate(rxBps), Modifier.weight(1f), secondary = "${formatBytes(rxBytes)} total")
+                    StatTile("Upload", formatRate(txBps), Modifier.weight(1f), secondary = "${formatBytes(txBytes)} total")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile("TX", formatBytes(txBytes), Modifier.weight(1f), secondary = "${formatCount(snapshot.totalConns)} conns")
-                    StatTile("RX", formatBytes(rxBytes), Modifier.weight(1f))
-                    StatTile("Total", formatBytes(txBytes + rxBytes), Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile(
-                        "Active clones",
-                        snapshot.active.toString(),
-                        Modifier.weight(1f),
-                        secondary = "${snapshot.healthy} healthy",
-                    )
-                    StatTile("Open conns", formatCount(snapshot.activeConns), Modifier.weight(1f))
-                    StatTile(
-                        "UDPGW",
-                        snapshot.udpgw.pinnedCloneName.ifBlank { "idle" },
-                        Modifier.weight(1f),
-                        secondary = snapshot.udpgw.health.ifBlank {
+                KeyValueRow("Combined speed", formatRate(totalBps))
+                KeyValueRow("Total data", formatBytes(txBytes + rxBytes))
+                KeyValueRow("Connections", "${formatCount(snapshot.activeConns)} open, ${formatCount(snapshot.totalConns)} total")
+                KeyValueRow("Active clones", "${snapshot.active} (${snapshot.healthy} healthy)")
+                KeyValueRow(
+                    "UDPGW",
+                    snapshot.udpgw.pinnedCloneName.ifBlank { "idle" } + ", " +
+                        snapshot.udpgw.health.ifBlank {
                             when {
                                 !snapshot.udpgw.enabled -> "disabled"
                                 snapshot.running -> "unavailable"
                                 else -> "idle"
                             }
                         },
-                    )
-                }
+                )
             }
         }
 

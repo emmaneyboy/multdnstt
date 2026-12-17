@@ -21,8 +21,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,7 +49,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "Tools", subtitle = "Everything that does not need a bottom navigation slot.") {
+            SectionCard(title = "Network and app") {
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
                 ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-clone and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
                 ToolRow(Icons.Filled.List, "Live logs", "Filter, pause, copy and export", Routes.LOGS, onNavigate)
@@ -131,28 +129,23 @@ private fun ToolRow(
     route: String,
     onNavigate: (String) -> Unit,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onNavigate(route) },
+            .clickable { onNavigate(route) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, contentDescription = null)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Icon(Icons.Filled.ChevronRight, contentDescription = null)
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null)
     }
 }

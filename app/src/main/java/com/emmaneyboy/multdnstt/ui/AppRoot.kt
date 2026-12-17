@@ -11,7 +11,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -25,6 +25,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,8 +114,8 @@ fun AppRoot(
     val items = listOf(
         BottomItem(Routes.DASHBOARD, "Home", Icons.Filled.Dashboard),
         BottomItem(Routes.CLONES, "Clones", Icons.Filled.Layers),
-        BottomItem(Routes.PROFILES, "Profiles", Icons.Filled.Dns),
-        BottomItem(Routes.RESOLVERS, "Resolvers", Icons.Filled.Settings),
+        BottomItem(Routes.PROFILES, "Profiles", Icons.Filled.Person),
+        BottomItem(Routes.RESOLVERS, "Resolvers", Icons.Filled.Dns),
         BottomItem(Routes.MORE, "Tools", Icons.Filled.MoreHoriz),
     )
 
@@ -125,6 +126,9 @@ fun AppRoot(
         topBar = {
             TopAppBar(
                 title = { Text(Routes.title(route)) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 navigationIcon = {
                     if (!topLevel) {
                         IconButton(onClick = { navController.popBackStack() }) {
