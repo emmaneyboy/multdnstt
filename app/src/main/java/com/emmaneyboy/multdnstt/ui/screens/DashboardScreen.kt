@@ -44,6 +44,8 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -331,11 +333,26 @@ fun DashboardScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            HotshareEndpoint("SOCKS5 proxy", socksUrl)
-                            if (httpUrl != null) {
-                                HorizontalDivider()
-                                HotshareEndpoint("HTTP proxy", httpUrl)
+                            // One endpoint at a time: tabs switch between SOCKS5 and
+                            // HTTP so the card keeps a single, compact layout.
+                            val endpoints = buildList {
+                                add("SOCKS5" to socksUrl)
+                                if (httpUrl != null) add("HTTP" to httpUrl)
                             }
+                            var selectedTab by rememberSaveable { mutableStateOf(0) }
+                            val tab = selectedTab.coerceIn(0, endpoints.lastIndex)
+                            if (endpoints.size > 1) {
+                                TabRow(selectedTabIndex = tab) {
+                                    endpoints.forEachIndexed { index, (label, _) ->
+                                        Tab(
+                                            selected = tab == index,
+                                            onClick = { selectedTab = index },
+                                            text = { Text(label) },
+                                        )
+                                    }
+                                }
+                            }
+                            HotshareEndpoint("${endpoints[tab].first} proxy", endpoints[tab].second)
                             Text(
                                 "Bandwidth warning: every shared connection uses this phone's tunnel and mobile/Wi-Fi link. " +
                                     "HTTP mode carries HTTP/HTTPS (CONNECT) TCP traffic only; use SOCKS5 for UDP. " +
