@@ -40,6 +40,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -218,6 +221,7 @@ fun DashboardScreen(
         if (!vpnState.isActive) {
             item {
                 var link by rememberSaveable { mutableStateOf("") }
+                val scanContext = LocalContext.current
                 SectionCard(title = "Use a shared link") {
                     Text(
                         "Paste the socks5:// link from another device's Hotshare to route this phone " +
@@ -232,12 +236,41 @@ fun DashboardScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
-                        onClick = { onConnectLink(link) },
-                        enabled = link.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Connect via link")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val options = GmsBarcodeScannerOptions.Builder()
+                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                                    .build()
+                                GmsBarcodeScanning.getClient(scanContext, options)
+                                    .startScan()
+                                    .addOnSuccessListener { code ->
+                                        val value = code.rawValue.orEmpty().trim()
+                                        if (value.isNotEmpty()) {
+                                            link = value
+                                            // Connect straight away: scanning is the whole setup.
+                                            onConnectLink(value)
+                                        }
+                                    }
+                                    .addOnFailureListener {
+                                        Toast.makeText(
+                                            scanContext,
+                                            "Scanner unavailable: ${it.message ?: "try again"}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Scan QR")
+                        }
+                        Button(
+                            onClick = { onConnectLink(link) },
+                            enabled = link.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Connect via link")
+                        }
                     }
                 }
             }
