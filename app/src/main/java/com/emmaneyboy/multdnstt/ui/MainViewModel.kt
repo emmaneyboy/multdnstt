@@ -85,6 +85,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Waits for persisted state; used by launcher/tile intents. */
+    suspend fun awaitLoaded() {
+        repo.ensureLoaded()
+    }
+
+    fun recordRecentLink(link: String) {
+        val value = link.trim()
+        if (value.isEmpty()) return
+        viewModelScope.launch {
+            repo.mutate { s ->
+                s.copy(
+                    recentLinks = (listOf(value) + s.recentLinks.filterNot { it == value }).take(8),
+                )
+            }
+        }
+    }
+
+    fun removeRecentLink(link: String) {
+        viewModelScope.launch {
+            repo.mutate { s -> s.copy(recentLinks = s.recentLinks.filterNot { it == link }) }
+        }
+    }
+
+    fun clearRecentLinks() {
+        viewModelScope.launch {
+            repo.mutate { s -> s.copy(recentLinks = emptyList()) }
+        }
+    }
+
     private suspend fun refreshHotshareAddress() {
         val share = repo.state.value.settings.share
         val vpnUp = VpnController.state.value is VpnState.Connected
@@ -272,6 +301,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setActiveProfile(id: String) {
         persist { s -> s.copy(activeProfileId = id) }
+    }
+
+    private fun profileProblem(state: AppState, profile: Profile): String? {
+        if (profile.domain.trim().isBlank()) return "dnstt domain is missing"
+        val key = profile.publicKey.trim().lowercase().removePrefix("0x")
+        if (!key.matches(Regex("[0-9a-f]{64}"))) return "public key must be 64 hex characters"
+        if (profile.sshHost.trim().isBlank()) return "SSH host is missing"
+        if (profile.sshUser.trim().isBlank()) return "SSH user is missing"
+        if (profile.sshPassword.isBlank() && profile.sshPrivateKey.isBlank()) {
+            return "SSH password or private key is missing"
+        }
+        val enabled = state.resolvers.filter { it.enabled }.map { it.id }.toSet()
+        val pool = if (profile.resolverIds.isNotEmpty()) {
+            profile.resolverIds.filter { it in enabled }
+        } else {
+            enabled.toList()
+        }
+        if (pool.isEmpty()) return "no enabled resolver is available"
+        return null
+    }
+
+    /**
+     * First-run "Test profile" step: validates the dnstt/SSH fields and makes
+     * sure at least one tunnel exists for the profile.
+     */
+    fun testProfile(profileId: String): String {
+        val snapshot = repo.state.value
+        val profile = snapshot.profiles.firstOrNull { it.id == profileId }
+            ?: return "Test failed: create a profile first"
+        profileProblem(snapshot, profile)?.let { return "Test failed: $it" }
+        val hadTunnel = snapshot.clones.any { it.profileId == profileId }
+        viewModelScope.launch {
+            repo.mutate { s ->
+                val active = s.profiles.firstOrNull { it.id == profileId } ?: return@mutate s
+                var next = s.copy(activeProfileId = profileId)
+                if (next.clones.none { it.profileId == profileId }) {
+                    val picks = distributedResolverPicks(resolverPool(next, active), 1)
+                    next = next.copy(
+                        clones = next.clones + CloneSpec(
+                            name = "${active.name} #1",
+                            profileId = profileId,
+                            resolverIds = picks.first(),
+                        ),
+                    )
+                }
+                next
+            }
+            reconcileNow()
+        }
+        return if (hadTunnel) {
+            "Profile test passed — tunnels are ready"
+        } else {
+            "Profile test passed — first tunnel added"
+        }
     }
 
     // ---------------------------------------------------------------------

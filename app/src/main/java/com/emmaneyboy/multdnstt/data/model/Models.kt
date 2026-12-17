@@ -147,6 +147,8 @@ data class AppState(
     val clones: List<CloneSpec> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val activeProfileId: String? = null,
+    /** Recently used socks5:// join links, newest first. */
+    val recentLinks: List<String> = emptyList(),
 )
 
 /**

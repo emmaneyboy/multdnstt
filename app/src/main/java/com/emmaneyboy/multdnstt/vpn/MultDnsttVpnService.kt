@@ -146,7 +146,7 @@ class MultDnsttVpnService : VpnService() {
                 }
                 lastLaunch = launch
                 stopRequested = false
-                startInForeground("Reconnecting…", "Rebuilding dnstt transports")
+                startInForeground("Connecting…", "Rebuilding dnstt transports")
                 scope.launch { reconnect(launch) }
                 return START_NOT_STICKY
             }
@@ -219,7 +219,7 @@ class MultDnsttVpnService : VpnService() {
             if (active) teardown()
         }
         VpnController.report(VpnState.Connecting)
-        startInForeground("Reconnecting…", "Rebuilding dnstt transports")
+        startInForeground("Connecting…", "Rebuilding dnstt transports")
         connect(launch)
     }
 

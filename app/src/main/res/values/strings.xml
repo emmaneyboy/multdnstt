@@ -5,6 +5,6 @@
     <string name="notification_channel_description">Shows the multdnstt tunnel connection state</string>
     <string name="notification_disconnect">Disconnect</string>
     <string name="notification_reconnect">Reconnect</string>
-    <string name="notification_start">Start</string>
+    <string name="notification_start">Connect</string>
     <string name="notification_cancel">Cancel</string>
 </resources>

@@ -46,8 +46,8 @@ fun maskSecret(value: String, revealed: Boolean): String {
 fun stateLabel(state: String): String = when (state) {
     "healthy" -> "Healthy"
     "degraded" -> "Degraded"
-    "reconnecting" -> "Reconnecting"
-    "quarantined" -> "Quarantined"
+    "reconnecting" -> "Connecting"
+    "quarantined" -> "Error"
     "connecting" -> "Connecting"
     "disabled" -> "Disabled"
     "stopped" -> "Stopped"

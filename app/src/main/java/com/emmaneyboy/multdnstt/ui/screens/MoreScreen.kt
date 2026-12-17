@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -51,11 +53,17 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "Tools", subtitle = "Everything that does not need a bottom navigation slot.") {
+            SectionCard(title = "Setup", subtitle = "Profiles, resolvers and tunnels.") {
+                ToolRow(Icons.Filled.Dns, "Profiles", "dnstt domain, public key and SSH credentials", Routes.PROFILES, onNavigate)
+                ToolRow(Icons.Filled.Layers, "Resolvers", "UDP, DoT and DoH resolver entries", Routes.RESOLVERS, onNavigate)
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
-                ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-clone and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
+            }
+        }
+        item {
+            SectionCard(title = "Tools", subtitle = "Diagnostics, logs and advanced settings.") {
+                ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-tunnel and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
                 ToolRow(Icons.Filled.List, "Live logs", "Filter, pause, copy and export", Routes.LOGS, onNavigate)
-                ToolRow(Icons.Filled.Settings, "Settings", "DNS tunnel, strategy, buffers, cipher", Routes.SETTINGS, onNavigate)
+                ToolRow(Icons.Filled.Settings, "Settings", "Strategy, MTU, DNS, Hotshare auth, transport", Routes.SETTINGS, onNavigate)
             }
         }
         item {

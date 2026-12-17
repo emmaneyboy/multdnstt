@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -118,39 +119,69 @@ fun StatTile(
     }
 }
 
+enum class StatusTone { Healthy, Info, Warn, Error, Neutral }
+
+/**
+ * Status colours intentionally match the Windows client's Light.xaml/Dark.xaml
+ * values so "connected", "degraded", "connecting" and "error" look the same on
+ * both apps.
+ */
 @Composable
-private fun stateColors(state: String): Pair<Color, Color> {
-    val scheme = MaterialTheme.colorScheme
-    return when (state) {
-        "healthy" -> scheme.primaryContainer to scheme.onPrimaryContainer
-        "degraded" -> scheme.tertiaryContainer to scheme.onTertiaryContainer
-        "connecting", "reconnecting" -> scheme.secondaryContainer to scheme.onSecondaryContainer
-        "quarantined" -> scheme.errorContainer to scheme.onErrorContainer
-        else -> scheme.surfaceVariant to scheme.onSurfaceVariant
+fun toneColors(tone: StatusTone): Pair<Color, Color> {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (dark) {
+        when (tone) {
+            StatusTone.Healthy -> Color(0xFF0E3A2D) to Color(0xFF7CF5DD)
+            StatusTone.Info -> Color(0xFF173247) to Color(0xFFB5D3EA)
+            StatusTone.Warn -> Color(0xFF3D2F10) to Color(0xFFF5CF86)
+            StatusTone.Error -> Color(0xFF4A1A18) to Color(0xFFF7B9B5)
+            StatusTone.Neutral -> Color(0xFF1E2B2E) to Color(0xFFBEC9C5)
+        }
+    } else {
+        when (tone) {
+            StatusTone.Healthy -> Color(0xFFD3F3E4) to Color(0xFF0B5E42)
+            StatusTone.Info -> Color(0xFFD9E7F5) to Color(0xFF1F4260)
+            StatusTone.Warn -> Color(0xFFFCEBC8) to Color(0xFF7A4F00)
+            StatusTone.Error -> Color(0xFFF9DEDC) to Color(0xFF8C1D18)
+            StatusTone.Neutral -> Color(0xFFE3E9E7) to Color(0xFF3F4946)
+        }
     }
 }
 
+fun stateTone(state: String): StatusTone = when (state.lowercase()) {
+    "healthy", "connected" -> StatusTone.Healthy
+    "degraded" -> StatusTone.Warn
+    "connecting", "reconnecting" -> StatusTone.Info
+    "quarantined", "error", "unavailable" -> StatusTone.Error
+    else -> StatusTone.Neutral
+}
+
 @Composable
-fun StateChip(state: String, modifier: Modifier = Modifier) {
-    val (container, content) = stateColors(state)
+fun StatusPill(label: String, tone: StatusTone, modifier: Modifier = Modifier) {
+    val (container, content) = toneColors(tone)
     Surface(
         modifier = modifier,
         shape = CircleShape,
         color = container,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Surface(shape = CircleShape, color = content, modifier = Modifier.size(6.dp)) {}
+            Surface(shape = CircleShape, color = content, modifier = Modifier.size(7.dp)) {}
             Text(
-                stateLabel(state),
-                style = MaterialTheme.typography.labelSmall,
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
                 color = content,
             )
         }
     }
+}
+
+@Composable
+fun StateChip(state: String, modifier: Modifier = Modifier) {
+    StatusPill(label = stateLabel(state), tone = stateTone(state), modifier = modifier)
 }
 
 @Composable
