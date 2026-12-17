@@ -36,12 +36,13 @@ type ShareAuthConfig struct {
 	Password string `json:"password"`
 }
 
-// ShareConfig controls optional LAN/hotspot sharing of the SOCKS5 balancer.
+// ShareConfig controls optional LAN/hotspot sharing of the SOCKS5/HTTP balancer.
 type ShareConfig struct {
-	Enabled   bool            `json:"enabled"`
-	Bind      string          `json:"bind"`
-	SocksPort int             `json:"socksPort"`
-	Auth      ShareAuthConfig `json:"auth"`
+	Enabled     bool            `json:"enabled"`
+	Bind        string          `json:"bind"`
+	SocksPort   int             `json:"socksPort"`
+	HTTPEnabled bool            `json:"httpEnabled"`
+	Auth        ShareAuthConfig `json:"auth"`
 }
 
 // CloneConfig is a fully resolved clone, i.e. the profile plus every override
@@ -106,6 +107,7 @@ func defaultConfig() Config {
 	return Config{
 		Strategy:             StrategyAdaptive,
 		QuickProbeOnConnect:  true,
+		Share:                ShareConfig{HTTPEnabled: true},
 		SendBufferKB:         1024,
 		RecvBufferKB:         4096,
 		Cipher:               "auto",
@@ -408,6 +410,7 @@ func (c Config) shareFingerprint() string {
 		Bind         string
 		SocksPort    int
 		HevSocksPort int
+		HTTPEnabled  bool
 		AuthMode     string
 		Username     string
 		Password     string
@@ -416,6 +419,7 @@ func (c Config) shareFingerprint() string {
 		Bind:         c.Share.Bind,
 		SocksPort:    c.Share.SocksPort,
 		HevSocksPort: c.HevSocksPort,
+		HTTPEnabled:  c.Share.HTTPEnabled,
 		AuthMode:     c.Share.Auth.Mode,
 		Username:     c.Share.Auth.Username,
 		Password:     c.Share.Auth.Password,

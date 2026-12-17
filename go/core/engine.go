@@ -453,10 +453,11 @@ func (e *Engine) Snapshot() string {
 		StartedAtMs: startedAtMs(running, startedAt),
 		Clones:      make([]CloneSnapshot, 0, len(clones)),
 		Share: ShareSnapshot{
-			Enabled:  cfg.Share.Enabled,
-			Bind:     cfg.Share.Bind,
-			Port:     cfg.Share.SocksPort,
-			AuthMode: cfg.Share.Auth.Mode,
+			Enabled:     cfg.Share.Enabled,
+			Bind:        cfg.Share.Bind,
+			Port:        cfg.Share.SocksPort,
+			HTTPEnabled: cfg.Share.HTTPEnabled,
+			AuthMode:    cfg.Share.Auth.Mode,
 		},
 	}
 	if socks != nil {

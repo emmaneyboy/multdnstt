@@ -66,13 +66,14 @@ type UdpGwSnapshot struct {
 
 // ShareSnapshot reports the live Hotshare listener state without secrets.
 type ShareSnapshot struct {
-	Enabled   bool   `json:"enabled"`
-	Active    bool   `json:"active"`
-	Bind      string `json:"bind"`
-	Address   string `json:"address"`
-	Port      int    `json:"port"`
-	AuthMode  string `json:"authMode"`
-	LastError string `json:"lastError"`
+	Enabled     bool   `json:"enabled"`
+	Active      bool   `json:"active"`
+	Bind        string `json:"bind"`
+	Address     string `json:"address"`
+	Port        int    `json:"port"`
+	HTTPEnabled bool   `json:"httpEnabled"`
+	AuthMode    string `json:"authMode"`
+	LastError   string `json:"lastError"`
 }
 
 // Snapshot is the complete telemetry document polled by Kotlin.

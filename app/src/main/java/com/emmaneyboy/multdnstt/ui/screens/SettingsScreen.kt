@@ -398,7 +398,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
 
         item {
             SectionCard(
-                title = "Hotshare (LAN SOCKS5)",
+                title = "Hotshare (LAN SOCKS5 + HTTP)",
                 subtitle = "Off keeps SOCKS5 loopback-only. On binds 0.0.0.0:${settings.socksPort} while the VPN is connected so Wi-Fi/hotspot devices can use it.",
             ) {
                 LabeledSwitch(
@@ -406,6 +406,13 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     subtitle = "Share the existing SOCKS5 balancer with other devices. udpgw stays loopback-only.",
                     checked = shareDraft.enabled,
                     onCheckedChange = { shareDraft = shareDraft.copy(enabled = it) },
+                )
+                LabeledSwitch(
+                    title = "Also share HTTP proxy (same port)",
+                    subtitle = "Accepts http:// proxy clients and HTTPS CONNECT on the same shared port with the same optional auth. " +
+                        "UDP relay remains SOCKS5-only.",
+                    checked = shareDraft.httpEnabled,
+                    onCheckedChange = { shareDraft = shareDraft.copy(httpEnabled = it) },
                 )
                 Text("Authentication", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
@@ -427,7 +434,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     )
                 }
                 Text(
-                    "The share URL/QR is generated with the current Wi-Fi or hotspot IPv4 address. Anyone with the URL can use the tunnel, so enable auth on untrusted networks.",
+                    "The share URL/QR is generated with the current Wi-Fi or hotspot IPv4 address. HTTP proxy and SOCKS5 share the same port and credentials. Anyone with the URL can use the tunnel, so enable auth on untrusted networks.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

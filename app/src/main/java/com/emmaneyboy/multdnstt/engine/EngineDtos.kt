@@ -46,6 +46,7 @@ data class EngineShare(
     val enabled: Boolean = false,
     val bind: String = "0.0.0.0",
     val socksPort: Int = 10808,
+    val httpEnabled: Boolean = true,
     val auth: EngineShareAuth = EngineShareAuth(),
 )
 
@@ -154,6 +155,7 @@ data class ShareSnapshot(
     val bind: String = "0.0.0.0",
     val address: String = "",
     val port: Int = 10808,
+    val httpEnabled: Boolean = true,
     val authMode: String = "none",
     val lastError: String = "",
 )

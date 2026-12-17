@@ -71,6 +71,8 @@ data class ShareSettings(
     val authMode: String = "none",
     val username: String = "",
     val password: String = "",
+    /** Also accept HTTP proxy (CONNECT and absolute-URI HTTP) on the shared port. */
+    val httpEnabled: Boolean = true,
 )
 
 @Serializable

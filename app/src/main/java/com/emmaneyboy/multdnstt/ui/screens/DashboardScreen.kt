@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -212,8 +213,8 @@ fun DashboardScreen(
         if (connected) {
             item {
                 SectionCard(
-                    title = "Hotshare (SOCKS5)",
-                    subtitle = "Optional LAN/hotspot sharing of the running SOCKS5 balancer.",
+                    title = "Hotshare (SOCKS5 + HTTP)",
+                    subtitle = "Optional LAN/hotspot sharing of the running balancer.",
                 ) {
                     LabeledSwitch(
                         title = "Share SOCKS5 on local network",
@@ -239,20 +240,24 @@ fun DashboardScreen(
                         } else {
                             val port = snapshot.share.port.takeIf { it in 1..65535 }
                                 ?: state.settings.socksPort
-                            val shareUrl = HotshareUrl.build(
+                            val socksUrl = HotshareUrl.build(
                                 ip = address.ip,
                                 port = port,
                                 authMode = state.settings.share.authMode,
                                 username = state.settings.share.username,
                                 password = state.settings.share.password,
                             )
-                            Text("Proxy URL", style = MaterialTheme.typography.labelLarge)
-                            SelectionContainer {
-                                Text(
-                                    shareUrl,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
+                            val httpUrl = if (state.settings.share.httpEnabled) {
+                                HotshareUrl.build(
+                                    ip = address.ip,
+                                    port = port,
+                                    authMode = state.settings.share.authMode,
+                                    username = state.settings.share.username,
+                                    password = state.settings.share.password,
+                                    scheme = "http",
                                 )
+                            } else {
+                                null
                             }
                             Text(
                                 "${address.interfaceName} · ${address.ip}" +
@@ -260,39 +265,14 @@ fun DashboardScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Hotshare URL", shareUrl))
-                                        Toast.makeText(context, "Hotshare URL copied", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Copy URL") }
-                                Button(
-                                    onClick = {
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, shareUrl)
-                                        }
-                                        runCatching {
-                                            context.startActivity(Intent.createChooser(share, "Share Hotshare URL"))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Share URL") }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color.White)
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                QrCodeImage(url = shareUrl, modifier = Modifier.size(220.dp))
+                            HotshareEndpoint("SOCKS5 proxy", socksUrl)
+                            if (httpUrl != null) {
+                                HorizontalDivider()
+                                HotshareEndpoint("HTTP proxy", httpUrl)
                             }
                             Text(
                                 "Bandwidth warning: every shared connection uses this phone's tunnel and mobile/Wi-Fi link. " +
+                                    "HTTP mode carries HTTP/HTTPS (CONNECT) TCP traffic only; use SOCKS5 for UDP. " +
                                     "Use auth on untrusted networks and disable Hotshare when finished.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -481,5 +461,51 @@ fun DashboardScreen(
         }
 
         item { Spacer(Modifier.size(24.dp)) }
+    }
+}
+
+@Composable
+private fun HotshareEndpoint(title: String, url: String) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        SelectionContainer {
+            Text(
+                url,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(title, url))
+                    Toast.makeText(context, "$title URL copied", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("Copy URL") }
+            Button(
+                onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, url)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(share, "Share $title URL"))
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("Share URL") }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            QrCodeImage(url = url, modifier = Modifier.size(220.dp))
+        }
     }
 }

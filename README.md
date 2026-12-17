@@ -28,8 +28,10 @@ Package: `com.emmaneyboy.multdnstt` · App name: `multdnstt`
   healthy resolvers instead of crowding one throttled resolver.
 * Exposes a **local SOCKS5 balancer on `127.0.0.1:10808`** (TCP CONNECT + UDP
   ASSOCIATE) used by hev-socks5-tunnel. Optional **Hotshare** can bind the
-  same SOCKS5 balancer on `0.0.0.0` (LAN/Wi-Fi/hotspot) with optional
-  username/password auth and a QR code; udpgw stays loopback-only.
+  same balancer on `0.0.0.0` (LAN/Wi-Fi/hotspot) with optional
+  username/password auth and QR codes, exposing both SOCKS5 and an HTTP proxy
+  (absolute-URI `http://` + HTTPS `CONNECT`) on the shared port; udpgw stays
+  loopback-only.
 * Named transport presets (**Balanced**, **Low latency**, **Max throughput**)
   map onto the existing buffers/KCP/timeout/poll knobs and reconcile through
   the normal clone fingerprint path.
@@ -304,12 +306,15 @@ UDP is pinned and re-pinned independently.
 
 ### Hotshare + QR
 While the VPN is connected, **Hotshare** can optionally share the existing
-SOCKS5 balancer on the local Wi-Fi or hotspot. Off keeps the balancer
-loopback-only. When on, the app shows the reachable LAN/hotspot IPv4, a
-`socks5://` URL (optionally with username/password auth) and a high-contrast
-QR code that refreshes when the address or credentials change. udpgw is never
-exposed. Use auth on untrusted networks; all shared clients use this phone's
-tunnel bandwidth.
+balancer on the local Wi-Fi or hotspot. Off keeps the balancer loopback-only.
+When on, the same shared port accepts SOCKS5 and, when enabled, HTTP proxy
+traffic (`http://` absolute-URI requests and HTTPS/WebSocket `CONNECT`
+tunnels). The app shows the reachable LAN/hotspot IPv4, `socks5://` and
+`http://` URLs (optionally with username/password auth for both SOCKS5 RFC 1929
+and HTTP Basic) and high-contrast QR codes that refresh when the address,
+credentials or HTTP toggle change. HTTP mode carries TCP only; use SOCKS5 for
+UDP. udpgw is never exposed. Use auth on untrusted networks; all shared clients
+use this phone's tunnel bandwidth.
 
 ### Diagnostics
 Shows per-clone and per-resolver RTT, live resolver health/score/success rate,
@@ -412,11 +417,11 @@ because they are applied when a new DNS/SSH session is built.
 
 ## 9. Security notes
 
-* The SOCKS balancer binds loopback only (`127.0.0.1:10808`) unless **Hotshare**
+* The SOCKS5/HTTP balancer binds loopback only (`127.0.0.1:10808`) unless **Hotshare**
   is explicitly enabled, in which case it binds `0.0.0.0:10808` with optional
-  username/password auth; hev uses a separate internal loopback listener. The
-  udpgw bridge always binds loopback only (`127.0.0.1:7300`). No LAN exposure
-  happens by default.
+  username/password auth and optional HTTP proxy support; hev uses a separate
+  internal loopback listener. The udpgw bridge always binds loopback only
+  (`127.0.0.1:7300`). No LAN exposure happens by default.
 * Secrets are persisted in app-private DataStore storage. They are masked in the
   UI, but exported profiles/share strings **include secrets** — handle them as
   sensitive.
@@ -457,9 +462,10 @@ because they are applied when a new DNS/SSH session is built.
   and are probed in the background so lossy/throttled resolvers are avoided.
 * **Quarantine** — after `maxReconnect` failed attempts a clone rests for 30 s;
   the Recover button wakes it immediately without touching other clones.
-* **Hotshare** — enable it from Dashboard or Settings; the QR/URL is only shown
-  while the VPN is connected, share is on, and a Wi-Fi/hotspot IPv4 exists. Use
-  username/password auth on shared networks.
+* **Hotshare** — enable it from Dashboard or Settings; the QR/URLs are only shown
+  while the VPN is connected, share is on, and a Wi-Fi/hotspot IPv4 exists. SOCKS5
+  and HTTP share the same port and auth; HTTP handles HTTP/HTTPS CONNECT TCP traffic
+  only while SOCKS5 also supports UDP. Use username/password auth on shared networks.
 * **Tunnel stays in Connecting / payload too small** → confirm the server runs
   the original dnstt (not a vaydns-only mode), the public key is the server's
   64-hex Noise key, and the tunnel domain is short enough to leave at least

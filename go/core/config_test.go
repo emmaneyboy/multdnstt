@@ -89,6 +89,14 @@ func TestShareDefaultsAndFingerprint(t *testing.T) {
 	if cfg.shareFingerprint() == changed.shareFingerprint() {
 		t.Fatal("share fingerprint did not change when share settings changed")
 	}
+	if !cfg.Share.HTTPEnabled {
+		t.Fatal("share HTTP proxy must default to enabled")
+	}
+	httpOff := changed
+	httpOff.Share.HTTPEnabled = false
+	if changed.shareFingerprint() == httpOff.shareFingerprint() {
+		t.Fatal("share fingerprint did not change when HTTP sharing changed")
+	}
 }
 
 func TestShareAuthValidation(t *testing.T) {

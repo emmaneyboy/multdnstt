@@ -94,6 +94,7 @@ object EngineConfigFactory {
                 enabled = s.share.enabled,
                 bind = "0.0.0.0",
                 socksPort = socksPort,
+                httpEnabled = s.share.httpEnabled,
                 auth = EngineShareAuth(
                     mode = shareAuthMode,
                     username = if (shareAuthMode == "userpass") s.share.username.trim() else "",

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -47,10 +48,11 @@ type socksAuth struct {
 }
 
 type socksListener struct {
-	ln     net.Listener
-	auth   socksAuth
-	public bool
-	label  string
+	ln        net.Listener
+	auth      socksAuth
+	public    bool
+	allowHTTP bool
+	label     string
 }
 
 // socksServer exposes two TCP SOCKS5 listeners: a public/local balancer on
@@ -120,22 +122,22 @@ func newSocksServerWithConfig(e *Engine, cfg Config) (*socksServer, error) {
 	}
 
 	var listeners []*socksListener
-	openListener := func(host string, port int, auth socksAuth, public bool, label string) (*socksListener, error) {
+	openListener := func(host string, port int, auth socksAuth, public, allowHTTP bool, label string) (*socksListener, error) {
 		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return nil, fmt.Errorf("listen %s (%s): %w", addr, label, err)
 		}
-		return &socksListener{ln: ln, auth: auth, public: public, label: label}, nil
+		return &socksListener{ln: ln, auth: auth, public: public, allowHTTP: allowHTTP, label: label}, nil
 	}
 
-	publicLn, err := openListener(publicHost, publicPort, publicAuth, true, publicLabel)
+	publicLn, err := openListener(publicHost, publicPort, publicAuth, true, shareActive && cfg.Share.HTTPEnabled, publicLabel)
 	if err != nil {
 		return nil, err
 	}
 	listeners = append(listeners, publicLn)
 
-	hevLn, err := openListener("127.0.0.1", hevPort, socksAuth{mode: "none"}, false, "hev-loopback")
+	hevLn, err := openListener("127.0.0.1", hevPort, socksAuth{mode: "none"}, false, false, "hev-loopback")
 	if err != nil {
 		_ = publicLn.ln.Close()
 		return nil, err
@@ -188,7 +190,11 @@ func (s *socksServer) start(ctx context.Context) {
 		}
 		if l.public {
 			if s.shareActive {
-				s.eng.logs.infof("socks", "hotshare SOCKS5 listener on %s (auth=%s, udp relay %s)", l.ln.Addr(), authMode, s.udpConn.LocalAddr())
+				proto := "socks5"
+				if l.allowHTTP {
+					proto = "socks5+http"
+				}
+				s.eng.logs.infof("socks", "hotshare %s listener on %s (auth=%s, udp relay %s)", proto, l.ln.Addr(), authMode, s.udpConn.LocalAddr())
 			} else {
 				s.eng.logs.infof("socks", "socks5 balancer listening on %s (udp relay %s, auth=none)", l.ln.Addr(), s.udpConn.LocalAddr())
 			}
@@ -266,11 +272,43 @@ func (s *socksServer) acceptLoop(l *socksListener) {
 func (s *socksServer) handleConn(conn net.Conn, l *socksListener) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(socksHandshakeTimeout))
-	if err := s.handshake(conn, l.auth); err != nil {
+	client := conn
+	if l.allowHTTP {
+		br := bufio.NewReader(conn)
+		first, err := br.Peek(1)
+		if err != nil {
+			return
+		}
+		buffered := &bufferedConn{Conn: conn, reader: br}
+		if first[0] != socks5Version {
+			s.handleHTTPProxy(buffered, br, l.auth)
+			return
+		}
+		client = buffered
+	}
+	if err := s.handshake(client, l.auth); err != nil {
 		s.eng.logs.debugf("socks", "client handshake failed on %s listener: %v", l.label, err)
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
+}
+
+// bufferedConn preserves bytes already read into a bufio.Reader before
+// handing the connection to the SOCKS5 or HTTP proxy path.
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	return b.reader.Read(p)
+}
+
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (s *socksServer) handshake(conn net.Conn, auth socksAuth) error {

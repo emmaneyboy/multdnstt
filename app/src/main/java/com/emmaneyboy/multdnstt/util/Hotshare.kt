@@ -88,12 +88,19 @@ object HotshareNetwork {
 
 object HotshareUrl {
 
-    fun build(ip: String, port: Int, authMode: String, username: String, password: String): String {
+    fun build(
+        ip: String,
+        port: Int,
+        authMode: String,
+        username: String,
+        password: String,
+        scheme: String = "socks5",
+    ): String {
         val hostPort = if (ip.contains(':')) "[$ip]:$port" else "$ip:$port"
         return if (authMode == "userpass" && username.isNotEmpty() && password.isNotEmpty()) {
-            "socks5://${encodeUserInfo(username)}:${encodeUserInfo(password)}@$hostPort"
+            "$scheme://${encodeUserInfo(username)}:${encodeUserInfo(password)}@$hostPort"
         } else {
-            "socks5://$hostPort"
+            "$scheme://$hostPort"
         }
     }
 
