@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -50,6 +51,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
     ) {
         item {
             SectionCard(title = "Network and app") {
+                ToolRow(Icons.Filled.Dns, "Resolvers", "DoH, DoT and UDP resolvers", Routes.RESOLVERS, onNavigate)
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
                 ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-clone and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
                 ToolRow(Icons.Filled.List, "Live logs", "Filter, pause, copy and export", Routes.LOGS, onNavigate)

@@ -531,7 +531,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setHotshareEnabled(enabled: Boolean) {
         val share = repo.state.value.settings.share
         if (enabled && share.authMode == "userpass" && (share.username.isBlank() || share.password.isBlank())) {
-            message("Set a Hotshare username and password in Settings first")
+            message("Set a Hotshare username and password on the Hotshare tab and apply first")
             return
         }
         updateShare { it.copy(enabled = enabled) }

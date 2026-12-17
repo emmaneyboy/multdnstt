@@ -370,7 +370,7 @@ fun ResolverChips(
 ) {
     if (resolvers.isEmpty()) {
         Text(
-            "No resolvers available — add one in the Resolvers tab.",
+            "No resolvers available — add one under Tools > Resolvers.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -8,7 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Person
@@ -46,6 +46,7 @@ import com.emmaneyboy.multdnstt.ui.navigation.Routes
 import com.emmaneyboy.multdnstt.ui.screens.ClonesScreen
 import com.emmaneyboy.multdnstt.ui.screens.DashboardScreen
 import com.emmaneyboy.multdnstt.ui.screens.DiagnosticsScreen
+import com.emmaneyboy.multdnstt.ui.screens.HotshareScreen
 import com.emmaneyboy.multdnstt.ui.screens.LogsScreen
 import com.emmaneyboy.multdnstt.ui.screens.MoreScreen
 import com.emmaneyboy.multdnstt.ui.screens.ProfilesScreen
@@ -115,7 +116,7 @@ fun AppRoot(
         BottomItem(Routes.DASHBOARD, "Home", Icons.Filled.Dashboard),
         BottomItem(Routes.CLONES, "Clones", Icons.Filled.Layers),
         BottomItem(Routes.PROFILES, "Profiles", Icons.Filled.Person),
-        BottomItem(Routes.RESOLVERS, "Resolvers", Icons.Filled.Dns),
+        BottomItem(Routes.HOTSHARE, "Hotshare", Icons.Filled.Share),
         BottomItem(Routes.MORE, "Tools", Icons.Filled.MoreHoriz),
     )
 
@@ -181,16 +182,16 @@ fun AppRoot(
                     vm = vm,
                     onNavigate = navigate,
                     onToggleVpn = onToggleVpn,
-                    onConnectLink = onConnectLink,
                 )
             }
+            composable(Routes.HOTSHARE) { HotshareScreen(vm, onConnectLink) }
             composable(Routes.CLONES) { ClonesScreen(vm) }
             composable(Routes.PROFILES) { ProfilesScreen(vm) }
             composable(Routes.RESOLVERS) { ResolversScreen(vm) }
             composable(Routes.MORE) { MoreScreen(onNavigate = navigate) }
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
-            composable(Routes.SETTINGS) { SettingsScreen(vm, onOpenLogs = { navigate(Routes.LOGS) }) }
+            composable(Routes.SETTINGS) { SettingsScreen(vm) }
             composable(Routes.LOGS) { LogsScreen() }
         }
     }

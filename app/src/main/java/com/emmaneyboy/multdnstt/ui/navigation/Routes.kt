@@ -6,12 +6,13 @@ object Routes {
     const val PROFILES = "profiles"
     const val RESOLVERS = "resolvers"
     const val MORE = "more"
+    const val HOTSHARE = "hotshare"
     const val SPLIT = "split"
     const val DIAGNOSTICS = "diagnostics"
     const val SETTINGS = "settings"
     const val LOGS = "logs"
 
-    val topLevel = listOf(DASHBOARD, CLONES, PROFILES, RESOLVERS, MORE)
+    val topLevel = listOf(DASHBOARD, CLONES, PROFILES, HOTSHARE, MORE)
 
     fun title(route: String?): String = when (route) {
         DASHBOARD -> "Multdnstt"
@@ -19,6 +20,7 @@ object Routes {
         PROFILES -> "Profiles"
         RESOLVERS -> "Resolvers"
         MORE -> "Tools"
+        HOTSHARE -> "Hotshare"
         SPLIT -> "Split tunneling"
         DIAGNOSTICS -> "Diagnostics"
         SETTINGS -> "Settings"
