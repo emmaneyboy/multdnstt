@@ -8,10 +8,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,6 +48,7 @@ import com.emmaneyboy.multdnstt.ui.screens.LogsScreen
 import com.emmaneyboy.multdnstt.ui.screens.MoreScreen
 import com.emmaneyboy.multdnstt.ui.screens.ProfilesScreen
 import com.emmaneyboy.multdnstt.ui.screens.ResolversScreen
+import com.emmaneyboy.multdnstt.ui.screens.ShareScreen
 import com.emmaneyboy.multdnstt.ui.screens.SettingsScreen
 import com.emmaneyboy.multdnstt.ui.screens.SplitTunnelScreen
 import com.emmaneyboy.multdnstt.vpn.VpnState
@@ -112,10 +112,9 @@ fun AppRoot(
 
     val items = listOf(
         BottomItem(Routes.DASHBOARD, "Home", Icons.Filled.Dashboard),
-        BottomItem(Routes.CLONES, "Clones", Icons.Filled.Layers),
-        BottomItem(Routes.PROFILES, "Profiles", Icons.Filled.Dns),
-        BottomItem(Routes.RESOLVERS, "Resolvers", Icons.Filled.Settings),
-        BottomItem(Routes.MORE, "Tools", Icons.Filled.MoreHoriz),
+        BottomItem(Routes.CLONES, "Tunnels", Icons.Filled.Layers),
+        BottomItem(Routes.SHARE, "Share", Icons.Filled.WifiTethering),
+        BottomItem(Routes.MORE, "More", Icons.Filled.MoreHoriz),
     )
 
     val navigate: (String) -> Unit = { destination -> navController.navigate(destination) }
@@ -181,9 +180,10 @@ fun AppRoot(
                 )
             }
             composable(Routes.CLONES) { ClonesScreen(vm) }
+            composable(Routes.SHARE) { ShareScreen(vm) }
             composable(Routes.PROFILES) { ProfilesScreen(vm) }
             composable(Routes.RESOLVERS) { ResolversScreen(vm) }
-            composable(Routes.MORE) { MoreScreen(onNavigate = navigate) }
+            composable(Routes.MORE) { MoreScreen(vm = vm, onNavigate = navigate) }
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
             composable(Routes.SETTINGS) { SettingsScreen(vm, onOpenLogs = { navigate(Routes.LOGS) }) }

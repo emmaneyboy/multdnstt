@@ -3,6 +3,7 @@ package com.emmaneyboy.multdnstt.ui.navigation
 object Routes {
     const val DASHBOARD = "dashboard"
     const val CLONES = "clones"
+    const val SHARE = "share"
     const val PROFILES = "profiles"
     const val RESOLVERS = "resolvers"
     const val MORE = "more"
@@ -11,14 +12,15 @@ object Routes {
     const val SETTINGS = "settings"
     const val LOGS = "logs"
 
-    val topLevel = listOf(DASHBOARD, CLONES, PROFILES, RESOLVERS, MORE)
+    val topLevel = listOf(DASHBOARD, CLONES, SHARE, MORE)
 
     fun title(route: String?): String = when (route) {
         DASHBOARD -> "Multdnstt"
-        CLONES -> "Clones"
+        CLONES -> "Tunnels"
+        SHARE -> "Share"
         PROFILES -> "Profiles"
         RESOLVERS -> "Resolvers"
-        MORE -> "Tools"
+        MORE -> "More"
         SPLIT -> "Split tunneling"
         DIAGNOSTICS -> "Diagnostics"
         SETTINGS -> "Settings"
