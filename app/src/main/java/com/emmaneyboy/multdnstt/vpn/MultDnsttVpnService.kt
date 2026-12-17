@@ -16,6 +16,7 @@ import com.emmaneyboy.multdnstt.R
 import com.emmaneyboy.multdnstt.core.SocketProtector
 import com.emmaneyboy.multdnstt.data.LogRepository
 import com.emmaneyboy.multdnstt.engine.EngineHolder
+import com.emmaneyboy.multdnstt.util.RemoteProxy
 import com.emmaneyboy.multdnstt.util.formatRate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,10 @@ class MultDnsttVpnService : VpnService() {
         const val EXTRA_IPV6 = "ipv6"
         const val EXTRA_MAPPED_DNS = "mapped_dns"
         const val EXTRA_CONNECT_TIMEOUT_MS = "connect_timeout_ms"
+        const val EXTRA_REMOTE_HOST = "remote_host"
+        const val EXTRA_REMOTE_PORT = "remote_port"
+        const val EXTRA_REMOTE_USER = "remote_user"
+        const val EXTRA_REMOTE_PASS = "remote_pass"
 
         const val CHANNEL_ID = "vpn_status"
         private const val NOTIFICATION_ID = 0x4D44
@@ -83,6 +88,7 @@ class MultDnsttVpnService : VpnService() {
         val ipv6Enabled: Boolean,
         val mappedDns: Boolean,
         val connectTimeoutMs: Int,
+        val remote: RemoteProxy? = null,
     )
 
     private enum class NotificationMode { CONNECTED, CONNECTING, DISCONNECTED }
@@ -124,7 +130,10 @@ class MultDnsttVpnService : VpnService() {
                 }
                 lastLaunch = launch
                 stopRequested = false
-                startInForeground("Connecting…", "Bringing up dnstt clones")
+                startInForeground(
+                    "Connecting…",
+                    if (launch.remote != null) "Connecting to shared link" else "Bringing up dnstt clones",
+                )
                 scope.launch { connect(launch) }
                 return START_NOT_STICKY
             }
@@ -152,7 +161,18 @@ class MultDnsttVpnService : VpnService() {
 
     private fun readLaunch(intent: Intent?): LaunchParams? {
         val src = intent ?: return null
-        val config = src.getStringExtra(EXTRA_ENGINE_CONFIG)?.takeIf { it.isNotBlank() } ?: return null
+        val remoteHost = src.getStringExtra(EXTRA_REMOTE_HOST)?.takeIf { it.isNotBlank() }
+        val remote = remoteHost?.let {
+            RemoteProxy(
+                host = it,
+                port = src.getIntExtra(EXTRA_REMOTE_PORT, 1080),
+                username = src.getStringExtra(EXTRA_REMOTE_USER) ?: "",
+                password = src.getStringExtra(EXTRA_REMOTE_PASS) ?: "",
+            )
+        }
+        // Link mode runs no local engine, so an empty engine config is fine there.
+        val config = src.getStringExtra(EXTRA_ENGINE_CONFIG)?.takeIf { it.isNotBlank() }
+            ?: if (remote != null) "" else return null
         return LaunchParams(
             engineConfig = config,
             splitMode = src.getStringExtra(EXTRA_SPLIT_MODE) ?: "all",
@@ -166,6 +186,7 @@ class MultDnsttVpnService : VpnService() {
             ipv6Enabled = src.getBooleanExtra(EXTRA_IPV6, false),
             mappedDns = src.getBooleanExtra(EXTRA_MAPPED_DNS, true),
             connectTimeoutMs = src.getIntExtra(EXTRA_CONNECT_TIMEOUT_MS, 25000),
+            remote = remote,
         )
     }
 
@@ -184,6 +205,12 @@ class MultDnsttVpnService : VpnService() {
             putExtra(EXTRA_IPV6, launch.ipv6Enabled)
             putExtra(EXTRA_MAPPED_DNS, launch.mappedDns)
             putExtra(EXTRA_CONNECT_TIMEOUT_MS, launch.connectTimeoutMs)
+            launch.remote?.let {
+                putExtra(EXTRA_REMOTE_HOST, it.host)
+                putExtra(EXTRA_REMOTE_PORT, it.port)
+                putExtra(EXTRA_REMOTE_USER, it.username)
+                putExtra(EXTRA_REMOTE_PASS, it.password)
+            }
         }
 
     private suspend fun reconnect(launch: LaunchParams) {
@@ -250,8 +277,16 @@ class MultDnsttVpnService : VpnService() {
                 tun = pfd
                 LogRepository.local("info", "vpn", "TUN established (fd=${pfd.fd})")
 
-                EngineHolder.start(launch.engineConfig, Protector())
-                LogRepository.local("info", "vpn", "Go engine started")
+                if (launch.remote == null) {
+                    EngineHolder.start(launch.engineConfig, Protector())
+                    LogRepository.local("info", "vpn", "Go engine started")
+                } else {
+                    LogRepository.local(
+                        "info",
+                        "vpn",
+                        "link mode: tunnelling into ${launch.remote.host}:${launch.remote.port} (no local engine)",
+                    )
+                }
 
                 val configFile = writeHevConfig(
                     launch.hevSocksPort,
@@ -260,6 +295,7 @@ class MultDnsttVpnService : VpnService() {
                     launch.ipv6Enabled,
                     launch.mappedDns,
                     launch.connectTimeoutMs,
+                    launch.remote,
                 )
                 if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
                     error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
@@ -351,6 +387,7 @@ class MultDnsttVpnService : VpnService() {
         ipv6Enabled: Boolean,
         mappedDns: Boolean,
         connectTimeoutMs: Int,
+        remote: RemoteProxy? = null,
     ): File {
         val hevLevel = if (logLevel in setOf("debug", "info", "warn", "error")) logLevel else "warn"
         val effectiveMtu = mtu.coerceIn(1280, 8500)
@@ -365,8 +402,17 @@ class MultDnsttVpnService : VpnService() {
                 appendLine("  ipv6: '$TUN_ADDRESS6'")
             }
             appendLine("socks5:")
-            appendLine("  address: 127.0.0.1")
-            appendLine("  port: ${hevSocksPort.coerceIn(1024, 65535)}")
+            if (remote != null) {
+                appendLine("  address: '${yamlEscape(remote.host)}'")
+                appendLine("  port: ${remote.port.coerceIn(1, 65535)}")
+                if (remote.hasAuth) {
+                    appendLine("  username: '${yamlEscape(remote.username)}'")
+                    appendLine("  password: '${yamlEscape(remote.password)}'")
+                }
+            } else {
+                appendLine("  address: 127.0.0.1")
+                appendLine("  port: ${hevSocksPort.coerceIn(1024, 65535)}")
+            }
             appendLine("  udp: 'udp'")
             if (mappedDns) {
                 appendLine("mapdns:")
@@ -391,6 +437,8 @@ class MultDnsttVpnService : VpnService() {
         file.writeText(yaml)
         return file
     }
+
+    private fun yamlEscape(value: String): String = value.replace("'", "''").replace("\n", " ")
 
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
@@ -490,7 +538,13 @@ class MultDnsttVpnService : VpnService() {
         }
         val title = if (active) "Connected" else "Connecting…"
         val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
-        updateNotification(title, trafficText(up, down, cloneCount), mode)
+        val remote = lastLaunch?.remote
+        val text = if (remote != null) {
+            "↑ ${formatRate(up)}   ↓ ${formatRate(down)} · via ${remote.host}:${remote.port}"
+        } else {
+            trafficText(up, down, cloneCount)
+        }
+        updateNotification(title, text, mode)
     }
 
     private fun trafficText(upBps: Double, downBps: Double, clones: Int): String =

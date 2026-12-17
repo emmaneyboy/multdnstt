@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import androidx.core.content.ContextCompat
+import com.emmaneyboy.multdnstt.util.RemoteProxy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,8 @@ data class VpnLaunch(
     val ipv6Enabled: Boolean,
     val mappedDns: Boolean,
     val connectTimeoutMs: Int,
+    /** When set, tunnel into this remote SOCKS5 link instead of the local dnstt engine. */
+    val remote: RemoteProxy? = null,
 )
 
 /**
@@ -69,6 +72,12 @@ object VpnController {
             putExtra(MultDnsttVpnService.EXTRA_IPV6, launch.ipv6Enabled)
             putExtra(MultDnsttVpnService.EXTRA_MAPPED_DNS, launch.mappedDns)
             putExtra(MultDnsttVpnService.EXTRA_CONNECT_TIMEOUT_MS, launch.connectTimeoutMs)
+            launch.remote?.let {
+                putExtra(MultDnsttVpnService.EXTRA_REMOTE_HOST, it.host)
+                putExtra(MultDnsttVpnService.EXTRA_REMOTE_PORT, it.port)
+                putExtra(MultDnsttVpnService.EXTRA_REMOTE_USER, it.username)
+                putExtra(MultDnsttVpnService.EXTRA_REMOTE_PASS, it.password)
+            }
         }
         ContextCompat.startForegroundService(context, intent)
     }

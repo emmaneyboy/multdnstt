@@ -60,6 +60,7 @@ private data class BottomItem(val route: String, val label: String, val icon: Im
 fun AppRoot(
     vm: MainViewModel,
     onToggleVpn: () -> Unit,
+    onConnectLink: (String) -> Unit,
     onMinimize: () -> Unit,
     onQuit: () -> Unit,
 ) {
@@ -172,7 +173,12 @@ fun AppRoot(
                 .padding(padding),
         ) {
             composable(Routes.DASHBOARD) {
-                DashboardScreen(vm = vm, onNavigate = navigate, onToggleVpn = onToggleVpn)
+                DashboardScreen(
+                    vm = vm,
+                    onNavigate = navigate,
+                    onToggleVpn = onToggleVpn,
+                    onConnectLink = onConnectLink,
+                )
             }
             composable(Routes.CLONES) { ClonesScreen(vm) }
             composable(Routes.PROFILES) { ProfilesScreen(vm) }

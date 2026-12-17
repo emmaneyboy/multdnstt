@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
                 AppRoot(
                     vm = vm,
                     onToggleVpn = { toggleVpn() },
+                    onConnectLink = { link -> connectViaLink(link) },
                     onMinimize = { moveTaskToBack(true) },
                     onQuit = { finishAndRemoveTask() },
                 )
@@ -70,6 +71,19 @@ class MainActivity : ComponentActivity() {
             return
         }
         val launch = vm.prepareLaunch() ?: return
+        startWithPermission(launch)
+    }
+
+    private fun connectViaLink(link: String) {
+        if (VpnController.state.value.isActive) {
+            vm.disconnect()
+            return
+        }
+        val launch = vm.prepareLinkLaunch(link) ?: return
+        startWithPermission(launch)
+    }
+
+    private fun startWithPermission(launch: VpnLaunch) {
         val prepareIntent = VpnController.prepare(this)
         if (prepareIntent == null) {
             VpnController.start(this, launch)

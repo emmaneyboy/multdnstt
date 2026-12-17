@@ -27,6 +27,7 @@ import com.emmaneyboy.multdnstt.util.InstalledApp
 import com.emmaneyboy.multdnstt.util.InstalledApps
 import com.emmaneyboy.multdnstt.vpn.TelemetryManager
 import com.emmaneyboy.multdnstt.vpn.VpnController
+import com.emmaneyboy.multdnstt.util.ProxyLink
 import com.emmaneyboy.multdnstt.vpn.VpnLaunch
 import com.emmaneyboy.multdnstt.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
@@ -184,6 +185,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // hev must outlast the Go DNS/SSH setup budget, otherwise it gives
             // up on a slow tunnel before the engine finishes connecting.
             connectTimeoutMs = (snapshot.settings.connectTimeoutSec.coerceIn(5, 300) + 5) * 1000,
+        )
+    }
+
+    /**
+     * Link mode: this phone acts as the VPN client for a SOCKS5 link shared by
+     * another device (Hotshare). No local dnstt engine is started.
+     */
+    fun prepareLinkLaunch(link: String): VpnLaunch? {
+        val remote = when (val parsed = ProxyLink.parse(link)) {
+            is ProxyLink.Result.Ok -> parsed.proxy
+            is ProxyLink.Result.Error -> {
+                message(parsed.message)
+                return null
+            }
+        }
+        val settings = repo.state.value.settings
+        return VpnLaunch(
+            engineConfig = "",
+            splitMode = SplitMode.ALL.wire,
+            packages = emptyList(),
+            mtu = settings.mtu.coerceIn(1280, 8500),
+            socksPort = settings.socksPort.coerceIn(1024, 65535),
+            hevSocksPort = EngineConfigFactory.hevSocksPort(settings.socksPort),
+            logLevel = settings.logLevel,
+            dns1 = settings.dns1.trim(),
+            dns2 = settings.dns2.trim(),
+            ipv6Enabled = false,
+            // The sharing device resolves hostnames, so mapped DNS stays on.
+            mappedDns = true,
+            connectTimeoutMs = 30_000,
+            remote = remote,
         )
     }
 
