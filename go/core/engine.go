@@ -29,10 +29,11 @@ type Engine struct {
 	running bool
 	ctx     context.Context
 	cancel  context.CancelFunc
-	clones  map[string]*clone
-	order   []string
-	socks   *socksServer
-	udpgw   *udpgwManager
+	clones    map[string]*clone
+	order     []string
+	socks     *socksServer
+	udpgw     *udpgwManager
+	resolvers *resolverPool
 
 	startedAt time.Time
 	rr        atomic.Uint64
@@ -50,10 +51,13 @@ func NewEngine(configJSON string) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{
-		cfg:    cfg,
-		clones: map[string]*clone{},
-		logs:   newLogRing(900, cfg.LogLevel),
+		cfg:       cfg,
+		clones:    map[string]*clone{},
+		resolvers: newResolverPool(nil),
+		logs:      newLogRing(900, cfg.LogLevel),
 	}
+	e.resolvers.eng = e
+	e.resolvers.syncConfig(cfg)
 	e.logs.infof("engine", "engine initialised with %d clone(s), strategy=%s", len(cfg.Clones), cfg.Strategy)
 	return e, nil
 }
@@ -107,6 +111,7 @@ func (e *Engine) Start() error {
 		e.order = append(e.order, cc.ID)
 	}
 	e.udpgw = newUDPGWManager(e)
+	e.resolvers.syncConfig(cfg)
 	e.logs.setLevel(cfg.LogLevel)
 	e.mu.Unlock()
 
@@ -130,6 +135,7 @@ func (e *Engine) Start() error {
 
 	socks.start(ctx)
 	udpgw.start(ctx)
+	e.resolvers.startProbeLoop(ctx)
 
 	for _, id := range cfg.Clones {
 		e.mu.Lock()
@@ -231,6 +237,7 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	oldCfg := e.cfg
 	if !e.running {
 		e.cfg = cfg
+		e.resolvers.syncConfig(cfg)
 		e.logs.setLevel(cfg.LogLevel)
 		e.mu.Unlock()
 		e.logs.infof("engine", "configuration stored (%d clones); engine idle", len(cfg.Clones))
@@ -246,6 +253,14 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	transportChanged := oldCfg.transportFingerprint() != cfg.transportFingerprint()
 	if transportChanged {
 		e.logs.infof("engine", "transport tuning changed; recycling all clones")
+	}
+	socksPortChanged := oldCfg.SocksHost != cfg.SocksHost ||
+		oldCfg.SocksPort != cfg.SocksPort ||
+		oldCfg.HevSocksPort != cfg.HevSocksPort
+	shareChanged := oldCfg.Share.Enabled != cfg.Share.Enabled ||
+		(cfg.Share.Enabled && oldCfg.shareFingerprint() != cfg.shareFingerprint())
+	if shareChanged && !socksPortChanged {
+		e.logs.infof("engine", "hotshare settings changed; rebinding SOCKS5 listener")
 	}
 
 	for _, cc := range cfg.Clones {
@@ -280,6 +295,7 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	for _, cc := range cfg.Clones {
 		e.order = append(e.order, cc.ID)
 	}
+	e.resolvers.syncConfig(cfg)
 	e.logs.setLevel(cfg.LogLevel)
 	e.mu.Unlock()
 
@@ -297,8 +313,10 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 		c.start()
 	}
 
-	if oldCfg.SocksHost != cfg.SocksHost || oldCfg.SocksPort != cfg.SocksPort {
-		e.logs.warnf("engine", "SOCKS address change applies on the next connection; active sessions keep the old listener")
+	if socksPortChanged {
+		e.logs.warnf("engine", "SOCKS address/port change applies on the next connection; active sessions keep the old listener")
+	} else if shareChanged {
+		report.SocksRebound = e.rebindSocks(oldCfg)
 	}
 	if oldCfg.UdpGwEnabled != cfg.UdpGwEnabled || oldCfg.UdpGwPort != cfg.UdpGwPort || oldCfg.UdpGwRemote != cfg.UdpGwRemote {
 		e.rebindUDPGW()
@@ -310,7 +328,7 @@ func (e *Engine) UpdateConfig(configJSON string) (string, error) {
 	return mustJSON(report), nil
 }
 
-func (e *Engine) rebindSocks() bool {
+func (e *Engine) rebindSocks(previous Config) bool {
 	e.mu.Lock()
 	old := e.socks
 	e.socks = nil
@@ -326,13 +344,31 @@ func (e *Engine) rebindSocks() bool {
 	fresh, err := newSocksServer(e)
 	if err != nil {
 		e.logs.errorf("engine", "socks rebind failed: %v", err)
-		return old != nil
+		// Best effort: restore the previous binding so the tunnel is not left
+		// without a SOCKS listener after a rejected configuration.
+		restore, restoreErr := newSocksServerWithConfig(e, previous)
+		if restoreErr == nil {
+			e.mu.Lock()
+			if e.running && e.ctx == ctx {
+				e.socks = restore
+			}
+			e.mu.Unlock()
+			restore.start(ctx)
+			e.logs.warnf("engine", "previous socks listener restored after rebind failure")
+		} else {
+			e.logs.errorf("engine", "could not restore previous socks listener: %v", restoreErr)
+		}
+		return false
 	}
 	e.mu.Lock()
-	e.socks = fresh
+	if e.running && e.ctx == ctx {
+		e.socks = fresh
+	}
 	e.mu.Unlock()
 	fresh.start(ctx)
-	e.logs.infof("engine", "socks balancer rebound on port %d", e.config().SocksPort)
+	cfg := e.config()
+	e.logs.infof("engine", "socks listener rebound on %s (share=%t auth=%s)",
+		fresh.publicAddr, cfg.Share.Enabled, cfg.Share.Auth.Mode)
 	return true
 }
 
@@ -398,19 +434,41 @@ func (e *Engine) Snapshot() string {
 	e.mu.Lock()
 	running := e.running
 	startedAt := e.startedAt
-	strategy := e.cfg.Strategy
-	socksAddr := net.JoinHostPort(e.cfg.SocksHost, strconv.Itoa(e.cfg.SocksPort))
+	cfg := e.cfg
 	clones := e.cloneSliceLocked()
 	udpgw := e.udpgw
+	socks := e.socks
+	resolvers := e.resolvers
 	e.mu.Unlock()
 
+	socksAddr := net.JoinHostPort(cfg.SocksHost, strconv.Itoa(cfg.SocksPort))
+	if socks != nil && socks.publicAddr != "" {
+		socksAddr = socks.publicAddr
+	}
 	snap := Snapshot{
 		Running:     running,
 		Version:     Version(),
-		Strategy:    strategy,
+		Strategy:    cfg.Strategy,
 		SocksAddr:   socksAddr,
 		StartedAtMs: startedAtMs(running, startedAt),
 		Clones:      make([]CloneSnapshot, 0, len(clones)),
+		Share: ShareSnapshot{
+			Enabled:  cfg.Share.Enabled,
+			Bind:     cfg.Share.Bind,
+			Port:     cfg.Share.SocksPort,
+			AuthMode: cfg.Share.Auth.Mode,
+		},
+	}
+	if socks != nil {
+		snap.Share.Active = socks.shareActive
+		snap.Share.Address = socks.publicAddr
+		snap.Share.LastError = socks.bindErr
+	}
+	if resolvers != nil {
+		snap.Resolvers = resolvers.snapshot()
+	}
+	if snap.Resolvers == nil {
+		snap.Resolvers = []ResolverSnapshot{}
 	}
 	now := time.Now()
 	for _, c := range clones {
@@ -462,6 +520,30 @@ func (e *Engine) config() Config {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.cfg
+}
+
+// RecoverClone wakes a quarantined/backing-off clone immediately and resets
+// its consecutive failure counters. Other clones are untouched.
+func (e *Engine) RecoverClone(id string) bool {
+	e.mu.Lock()
+	c := e.clones[id]
+	running := e.running
+	e.mu.Unlock()
+	if !running || c == nil || !c.cfg.Enabled {
+		return false
+	}
+	c.recoverNow()
+	return true
+}
+
+func (e *Engine) pickResolver(c *clone, attempt uint64, ctx context.Context) *ResolverConfig {
+	if e.resolvers == nil {
+		return c.cfg.resolverFor(attempt)
+	}
+	if attempt == 0 && e.config().QuickProbeOnConnect {
+		return e.resolvers.quickChoose(ctx, e, c)
+	}
+	return e.resolvers.choose(c.cfg, c.cfg.ID)
 }
 
 // pickClone chooses a healthy clone according to the configured strategy.
@@ -569,6 +651,9 @@ func (e *Engine) dialViaAny(ctx context.Context, addr string) (net.Conn, *clone,
 			e.logs.debugf("socks", "clone %s could not reach %s: %v (trying next)", c.cfg.Name, addr, err)
 		} else {
 			c.noteFailure(err)
+			if key := c.currentResolverKey(); key != "" && e.resolvers != nil {
+				e.resolvers.recordSoftFailure(key, err)
+			}
 			e.logs.warnf("socks", "clone %s failed dial %s: %v (trying next)", c.cfg.Name, addr, err)
 		}
 	}
@@ -593,6 +678,15 @@ func (e *Engine) udpgwCloneDown(id string) {
 	e.mu.Unlock()
 	if m != nil {
 		m.onCloneDown(id)
+	}
+}
+
+func (e *Engine) udpgwCloneDegraded(id string) {
+	e.mu.Lock()
+	m := e.udpgw
+	e.mu.Unlock()
+	if m != nil {
+		m.onCloneDegraded(id)
 	}
 }
 

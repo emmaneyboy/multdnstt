@@ -163,28 +163,25 @@ func (m *udpgwManager) proxyLocal(conn net.Conn) {
 func (m *udpgwManager) maintenanceLoop() {
 	defer m.wg.Done()
 	// badvpn disconnects a client after 20 s without traffic, so keepalives
-	// must be comfortably below that; checking the pin every third tick keeps
-	// the original ~24 s cadence.
+	// must be comfortably below that. The pin is also re-checked every tick
+	// and immediately via onCloneDegraded().
 	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
-	ticks := 0
 	for {
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
-			ticks++
-
-			if ticks%3 == 0 {
-				m.mu.Lock()
-				pinned := m.pinned
-				m.mu.Unlock()
-				if pinned != "" {
-					c := m.eng.cloneByID(pinned)
-					if c == nil || !c.usable(nil) {
-						m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
-						m.pick()
-					}
+			// Re-check the pin every 8 s tick: a degraded clone must not keep
+			// UDP pinned for the old ~24 s cadence.
+			m.mu.Lock()
+			pinned := m.pinned
+			m.mu.Unlock()
+			if pinned != "" {
+				c := m.eng.cloneByID(pinned)
+				if c == nil || !c.usable(nil) {
+					m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
+					m.pick()
 				}
 			}
 
@@ -338,6 +335,28 @@ func (m *udpgwManager) onCloneDown(id string) {
 	}
 }
 
+// onCloneDegraded re-pins UDP as soon as the pinned clone degrades instead of
+// waiting for the next datagram or maintenance tick.
+func (m *udpgwManager) onCloneDegraded(id string) {
+	if m == nil || m.eng == nil {
+		return
+	}
+	m.mu.Lock()
+	isPinned := m.pinned == id
+	m.mu.Unlock()
+	if !isPinned {
+		return
+	}
+	m.eng.logs.warnf("udpgw", "pinned clone degraded; re-pinning UDP immediately")
+	if c := m.pick(); c == nil {
+		m.mu.Lock()
+		if m.pinned == id {
+			m.pinned = ""
+		}
+		m.mu.Unlock()
+	}
+}
+
 func (m *udpgwManager) resetStats() {
 	m.mu.Lock()
 	m.datagrams = 0
@@ -373,6 +392,34 @@ func (m *udpgwManager) snapshot() UdpGwSnapshot {
 		if c := m.eng.cloneByID(pinned); c != nil {
 			out.PinnedCloneName = c.cfg.Name
 		}
+	}
+	healthy := 0
+	degraded := 0
+	pinnedHealthy := false
+	for _, c := range m.eng.cloneList() {
+		if c.usable(nil) {
+			healthy++
+			if c.cfg.ID == pinned {
+				pinnedHealthy = true
+			}
+		} else if c.degradedUsable(nil) {
+			degraded++
+		}
+	}
+	out.PinnedHealthy = pinned != "" && pinnedHealthy
+	switch {
+	case !cfg.UdpGwEnabled:
+		out.Health = "disabled"
+	case healthy > 0 && (pinned == "" || pinnedHealthy):
+		out.Health = "healthy"
+	case degraded > 0 || pinned != "" || out.LastError != "":
+		if healthy > 0 || degraded > 0 || pinned != "" {
+			out.Health = "degraded"
+		} else {
+			out.Health = "unavailable"
+		}
+	default:
+		out.Health = "unavailable"
 	}
 	return out
 }

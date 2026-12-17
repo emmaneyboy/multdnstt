@@ -10,6 +10,7 @@ import com.emmaneyboy.multdnstt.data.model.CloneOverrides
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
+import com.emmaneyboy.multdnstt.data.model.ShareSettings
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
@@ -20,18 +21,23 @@ import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
 import com.emmaneyboy.multdnstt.engine.EngineHolder
 import com.emmaneyboy.multdnstt.engine.PingReport
 import com.emmaneyboy.multdnstt.engine.PingRequest
+import com.emmaneyboy.multdnstt.util.HotshareAddress
+import com.emmaneyboy.multdnstt.util.HotshareNetwork
 import com.emmaneyboy.multdnstt.util.InstalledApp
 import com.emmaneyboy.multdnstt.util.InstalledApps
 import com.emmaneyboy.multdnstt.vpn.TelemetryManager
 import com.emmaneyboy.multdnstt.vpn.VpnController
 import com.emmaneyboy.multdnstt.vpn.VpnLaunch
+import com.emmaneyboy.multdnstt.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,6 +62,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pinging = MutableStateFlow(false)
     val pinging: StateFlow<Boolean> = _pinging.asStateFlow()
 
+    private val _resolversProbing = MutableStateFlow(false)
+    val resolversProbing: StateFlow<Boolean> = _resolversProbing.asStateFlow()
+
+    private val _hotshareAddress = MutableStateFlow<HotshareAddress?>(null)
+    val hotshareAddress: StateFlow<HotshareAddress?> = _hotshareAddress.asStateFlow()
+
     private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
     val installedApps: StateFlow<List<InstalledApp>> = _installedApps.asStateFlow()
 
@@ -63,7 +75,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
 
     init {
-        viewModelScope.launch { repo.ensureLoaded() }
+        viewModelScope.launch {
+            repo.ensureLoaded()
+            while (isActive) {
+                refreshHotshareAddress()
+                delay(3000L)
+            }
+        }
+    }
+
+    private suspend fun refreshHotshareAddress() {
+        val share = repo.state.value.settings.share
+        val vpnUp = VpnController.state.value is VpnState.Connected
+        val detected = if (share.enabled && vpnUp) {
+            withContext(Dispatchers.IO) { HotshareNetwork.detect() }
+        } else {
+            null
+        }
+        val previous = _hotshareAddress.value
+        if (previous == detected) return
+        _hotshareAddress.value = detected
+        if (detected != null) {
+            LogRepository.local(
+                "info",
+                "hotshare",
+                "LAN address ${detected.ip} on ${detected.interfaceName}" +
+                    if (detected.hotspot) " (hotspot)" else "",
+            )
+            // Re-evaluate reconcile on IP/interface changes; identical config
+            // is a no-op for clones and listeners.
+            reconcileNow()
+        }
     }
 
     private fun message(text: String) {
@@ -133,6 +175,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             packages = packages,
             mtu = snapshot.settings.mtu.coerceIn(1280, 8500),
             socksPort = snapshot.settings.socksPort.coerceIn(1024, 65535),
+            hevSocksPort = EngineConfigFactory.hevSocksPort(snapshot.settings.socksPort),
             logLevel = snapshot.settings.logLevel,
             dns1 = snapshot.settings.dns1.trim(),
             dns2 = snapshot.settings.dns2.trim(),
@@ -446,6 +489,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------------------------------------------------------------------
+    // hotshare
+    // ---------------------------------------------------------------------
+
+    private fun updateShare(block: (ShareSettings) -> ShareSettings) {
+        persist { s -> s.copy(settings = s.settings.copy(share = block(s.settings.share))) }
+    }
+
+    fun setHotshareEnabled(enabled: Boolean) {
+        val share = repo.state.value.settings.share
+        if (enabled && share.authMode == "userpass" && (share.username.isBlank() || share.password.isBlank())) {
+            message("Set a Hotshare username and password in Settings first")
+            return
+        }
+        updateShare { it.copy(enabled = enabled) }
+    }
+
+    fun applyShareSettings(share: ShareSettings) {
+        val normalized = share.copy(
+            authMode = if (share.authMode == "userpass") "userpass" else "none",
+            username = share.username.trim(),
+            password = share.password,
+        )
+        if (normalized.enabled && normalized.authMode == "userpass" &&
+            (normalized.username.isEmpty() || normalized.password.isEmpty())
+        ) {
+            message("Hotshare username and password are required for auth mode")
+            return
+        }
+        if (normalized.authMode == "userpass" &&
+            (normalized.username.toByteArray().size > 255 || normalized.password.toByteArray().size > 255)
+        ) {
+            message("Hotshare username and password must be 255 bytes or shorter")
+            return
+        }
+        updateShare { normalized }
+        viewModelScope.launch { refreshHotshareAddress() }
+        message("Hotshare settings applied")
+    }
+
+    // ---------------------------------------------------------------------
     // diagnostics
     // ---------------------------------------------------------------------
 
@@ -469,6 +552,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _pingReport.value = report
             _pinging.value = false
             if (report == null) message("Diagnostics unavailable")
+        }
+    }
+
+    fun reprobeResolvers() {
+        if (_resolversProbing.value) return
+        if (EngineHolder.current() == null) {
+            message("Connect the VPN before probing resolvers")
+            return
+        }
+        viewModelScope.launch {
+            _resolversProbing.value = true
+            val report = withContext(Dispatchers.IO) {
+                EngineHolder.ping(
+                    PingRequest(
+                        timeoutMs = 6000,
+                        includeResolvers = true,
+                        resolversOnly = true,
+                    ),
+                )
+            }
+            _resolversProbing.value = false
+            if (report == null) {
+                message("Resolver probe unavailable")
+            } else {
+                message(report.message.ifBlank { "Resolver health refreshed" })
+            }
+        }
+    }
+
+    fun recoverClone(id: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { EngineHolder.recoverClone(id) }
+            message(if (ok) "Recovering clone…" else "Clone is not running")
         }
     }
 

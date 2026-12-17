@@ -1,7 +1,12 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -40,7 +46,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,11 +56,14 @@ import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
+import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
+import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
 import com.emmaneyboy.multdnstt.ui.components.StatTile
 import com.emmaneyboy.multdnstt.ui.components.StateChip
 import com.emmaneyboy.multdnstt.ui.navigation.Routes
 import com.emmaneyboy.multdnstt.util.BatteryOptimization
+import com.emmaneyboy.multdnstt.util.HotshareUrl
 import com.emmaneyboy.multdnstt.util.formatBytes
 import com.emmaneyboy.multdnstt.util.formatCount
 import com.emmaneyboy.multdnstt.util.formatDuration
@@ -69,6 +80,7 @@ fun DashboardScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val hotshareAddress by vm.hotshareAddress.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val snapshot = telemetry.engine
@@ -197,6 +209,100 @@ fun DashboardScreen(
             }
         }
 
+        if (connected) {
+            item {
+                SectionCard(
+                    title = "Hotshare (SOCKS5)",
+                    subtitle = "Optional LAN/hotspot sharing of the running SOCKS5 balancer.",
+                ) {
+                    LabeledSwitch(
+                        title = "Share SOCKS5 on local network",
+                        subtitle = "Off keeps the balancer loopback-only. udpgw is never exposed.",
+                        checked = state.settings.share.enabled,
+                        onCheckedChange = { vm.setHotshareEnabled(it) },
+                    )
+                    if (state.settings.share.enabled) {
+                        if (snapshot.share.lastError.isNotBlank()) {
+                            Text(
+                                "Listener error: ${snapshot.share.lastError}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        val address = hotshareAddress
+                        if (address == null) {
+                            Text(
+                                "Waiting for a usable Wi-Fi or hotspot IPv4 address…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            val port = snapshot.share.port.takeIf { it in 1..65535 }
+                                ?: state.settings.socksPort
+                            val shareUrl = HotshareUrl.build(
+                                ip = address.ip,
+                                port = port,
+                                authMode = state.settings.share.authMode,
+                                username = state.settings.share.username,
+                                password = state.settings.share.password,
+                            )
+                            Text("Proxy URL", style = MaterialTheme.typography.labelLarge)
+                            SelectionContainer {
+                                Text(
+                                    shareUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            Text(
+                                "${address.interfaceName} · ${address.ip}" +
+                                    if (address.hotspot) " · hotspot" else " · Wi-Fi/LAN",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Hotshare URL", shareUrl))
+                                        Toast.makeText(context, "Hotshare URL copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Copy URL") }
+                                Button(
+                                    onClick = {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareUrl)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(share, "Share Hotshare URL"))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Share URL") }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.White)
+                                    .padding(12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                QrCodeImage(url = shareUrl, modifier = Modifier.size(220.dp))
+                            }
+                            Text(
+                                "Bandwidth warning: every shared connection uses this phone's tunnel and mobile/Wi-Fi link. " +
+                                    "Use auth on untrusted networks and disable Hotshare when finished.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (state.profiles.isEmpty()) {
             item {
                 SectionCard(title = "Quick start") {
@@ -241,7 +347,18 @@ fun DashboardScreen(
                         secondary = "${snapshot.healthy} healthy",
                     )
                     StatTile("Open conns", formatCount(snapshot.activeConns), Modifier.weight(1f))
-                    StatTile("UDPGW", snapshot.udpgw.pinnedCloneName.ifBlank { "idle" }, Modifier.weight(1f))
+                    StatTile(
+                        "UDPGW",
+                        snapshot.udpgw.pinnedCloneName.ifBlank { "idle" },
+                        Modifier.weight(1f),
+                        secondary = snapshot.udpgw.health.ifBlank {
+                            when {
+                                !snapshot.udpgw.enabled -> "disabled"
+                                snapshot.running -> "unavailable"
+                                else -> "idle"
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -310,7 +427,9 @@ fun DashboardScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(clone.name, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}",
+                                        "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}" +
+                                            (if (clone.resolverState.isNotBlank()) " · ${clone.resolverState}" else "") +
+                                            " · score ${clone.score}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

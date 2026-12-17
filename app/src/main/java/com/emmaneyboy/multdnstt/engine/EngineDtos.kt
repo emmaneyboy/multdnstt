@@ -35,10 +35,27 @@ data class EngineClone(
 )
 
 @Serializable
+data class EngineShareAuth(
+    val mode: String = "none",
+    val username: String = "",
+    val password: String = "",
+)
+
+@Serializable
+data class EngineShare(
+    val enabled: Boolean = false,
+    val bind: String = "0.0.0.0",
+    val socksPort: Int = 10808,
+    val auth: EngineShareAuth = EngineShareAuth(),
+)
+
+@Serializable
 data class EngineConfig(
-    val strategy: String = "round_robin",
+    val strategy: String = "adaptive",
     val socksHost: String = "127.0.0.1",
     val socksPort: Int = 10808,
+    val hevSocksPort: Int = 10809,
+    val share: EngineShare = EngineShare(),
     val udpgwEnabled: Boolean = true,
     val udpgwPort: Int = 7300,
     val udpgwRemote: String = "127.0.0.1:7300",
@@ -58,6 +75,7 @@ data class EngineConfig(
     val tcpNoDelay: Boolean = true,
     val maxReconnect: Int = 5,
     val kcpNoDelay: Boolean = false,
+    val quickProbeOnConnect: Boolean = true,
     val dnsPollIntervalMs: Int = 500,
     val dnsMaxPollIntervalMs: Int = 10000,
     val clones: List<EngineClone> = emptyList(),
@@ -82,6 +100,11 @@ data class CloneSnapshot(
     val activeConns: Long = 0,
     val totalConns: Long = 0,
     val failures: Int = 0,
+    val failureStreak: Int = 0,
+    val softFailures: Int = 0,
+    val score: Long = 0,
+    val resolverState: String = "",
+    val resolverScore: Long = 0,
     val lastError: String = "",
     val uptimeMs: Long = 0,
 ) {
@@ -89,14 +112,49 @@ data class CloneSnapshot(
 }
 
 @Serializable
+data class ResolverSnapshot(
+    val id: String = "",
+    val name: String = "",
+    val address: String = "",
+    val type: String = "",
+    val state: String = "unknown",
+    val rttMs: Long = 0,
+    val score: Long = 0,
+    val successRate: Double = 0.0,
+    val successes: Long = 0,
+    val failures: Long = 0,
+    val timeouts: Long = 0,
+    val softFailures: Long = 0,
+    val consecutiveFailures: Int = 0,
+    val probes: Long = 0,
+    val activeClones: Int = 0,
+    val preferredClones: Int = 0,
+    val lastError: String = "",
+    val lastProbeMs: Long = 0,
+)
+
+@Serializable
 data class UdpGwSnapshot(
     val enabled: Boolean = false,
+    val health: String = "unavailable",
+    val pinnedHealthy: Boolean = false,
     val pinnedCloneId: String = "",
     val pinnedCloneName: String = "",
     val datagrams: Long = 0,
     val failovers: Long = 0,
     val activeSessions: Int = 0,
     val localAddr: String = "",
+    val lastError: String = "",
+)
+
+@Serializable
+data class ShareSnapshot(
+    val enabled: Boolean = false,
+    val active: Boolean = false,
+    val bind: String = "0.0.0.0",
+    val address: String = "",
+    val port: Int = 10808,
+    val authMode: String = "none",
     val lastError: String = "",
 )
 
@@ -117,6 +175,8 @@ data class EngineSnapshot(
     val activeConns: Long = 0,
     val totalConns: Long = 0,
     val udpgw: UdpGwSnapshot = UdpGwSnapshot(),
+    val share: ShareSnapshot = ShareSnapshot(),
+    val resolvers: List<ResolverSnapshot> = emptyList(),
     val clones: List<CloneSnapshot> = emptyList(),
 ) {
     val totalBytes: Long get() = totalTxBytes + totalRxBytes
@@ -147,6 +207,7 @@ data class PingRequest(
     val target: String = "",
     val timeoutMs: Int = 8000,
     val includeResolvers: Boolean = true,
+    val resolversOnly: Boolean = false,
 )
 
 @Serializable
@@ -166,6 +227,11 @@ data class PingClone(
     val error: String = "",
     val target: String = "",
     val uptimeMs: Long = 0,
+    val resolver: String = "",
+    val failureStreak: Int = 0,
+    val softFailures: Int = 0,
+    val score: Long = 0,
+    val lastError: String = "",
 )
 
 @Serializable
@@ -177,6 +243,16 @@ data class PingResolver(
     val ok: Boolean = false,
     val rttMs: Long = 0,
     val error: String = "",
+    val state: String = "",
+    val score: Long = 0,
+    val successRate: Double = 0.0,
+    val successes: Long = 0,
+    val failures: Long = 0,
+    val timeouts: Long = 0,
+    val softFailures: Long = 0,
+    val consecutiveFailures: Int = 0,
+    val lastProbeMs: Long = 0,
+    val lastError: String = "",
 )
 
 @Serializable

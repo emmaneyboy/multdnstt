@@ -45,6 +45,7 @@ class MultDnsttVpnService : VpnService() {
         const val EXTRA_PACKAGES = "packages"
         const val EXTRA_MTU = "mtu"
         const val EXTRA_SOCKS_PORT = "socks_port"
+        const val EXTRA_HEV_SOCKS_PORT = "hev_socks_port"
         const val EXTRA_LOG_LEVEL = "log_level"
         const val EXTRA_DNS1 = "dns1"
         const val EXTRA_DNS2 = "dns2"
@@ -75,6 +76,7 @@ class MultDnsttVpnService : VpnService() {
         val packages: List<String>,
         val mtu: Int,
         val socksPort: Int,
+        val hevSocksPort: Int,
         val logLevel: String,
         val dns1: String,
         val dns2: String,
@@ -157,6 +159,7 @@ class MultDnsttVpnService : VpnService() {
             packages = src.getStringArrayListExtra(EXTRA_PACKAGES) ?: arrayListOf(),
             mtu = src.getIntExtra(EXTRA_MTU, 1500),
             socksPort = src.getIntExtra(EXTRA_SOCKS_PORT, 10808),
+            hevSocksPort = src.getIntExtra(EXTRA_HEV_SOCKS_PORT, 10809),
             logLevel = src.getStringExtra(EXTRA_LOG_LEVEL) ?: "info",
             dns1 = src.getStringExtra(EXTRA_DNS1) ?: "8.8.8.8",
             dns2 = src.getStringExtra(EXTRA_DNS2) ?: "8.8.4.4",
@@ -174,6 +177,7 @@ class MultDnsttVpnService : VpnService() {
             putStringArrayListExtra(EXTRA_PACKAGES, ArrayList(launch.packages))
             putExtra(EXTRA_MTU, launch.mtu)
             putExtra(EXTRA_SOCKS_PORT, launch.socksPort)
+            putExtra(EXTRA_HEV_SOCKS_PORT, launch.hevSocksPort)
             putExtra(EXTRA_LOG_LEVEL, launch.logLevel)
             putExtra(EXTRA_DNS1, launch.dns1)
             putExtra(EXTRA_DNS2, launch.dns2)
@@ -250,7 +254,7 @@ class MultDnsttVpnService : VpnService() {
                 LogRepository.local("info", "vpn", "Go engine started")
 
                 val configFile = writeHevConfig(
-                    launch.socksPort,
+                    launch.hevSocksPort,
                     launch.mtu,
                     launch.logLevel,
                     launch.ipv6Enabled,
@@ -341,7 +345,7 @@ class MultDnsttVpnService : VpnService() {
     }
 
     private fun writeHevConfig(
-        socksPort: Int,
+        hevSocksPort: Int,
         mtu: Int,
         logLevel: String,
         ipv6Enabled: Boolean,
@@ -362,7 +366,7 @@ class MultDnsttVpnService : VpnService() {
             }
             appendLine("socks5:")
             appendLine("  address: 127.0.0.1")
-            appendLine("  port: $socksPort")
+            appendLine("  port: ${hevSocksPort.coerceIn(1024, 65535)}")
             appendLine("  udp: 'udp'")
             if (mappedDns) {
                 appendLine("mapdns:")

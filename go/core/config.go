@@ -29,6 +29,21 @@ type ResolverConfig struct {
 	Type    string `json:"type"` // udp | dot | doh
 }
 
+// ShareAuthConfig controls optional SOCKS5 user/pass authentication for Hotshare.
+type ShareAuthConfig struct {
+	Mode     string `json:"mode"` // none | userpass
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// ShareConfig controls optional LAN/hotspot sharing of the SOCKS5 balancer.
+type ShareConfig struct {
+	Enabled   bool            `json:"enabled"`
+	Bind      string          `json:"bind"`
+	SocksPort int             `json:"socksPort"`
+	Auth      ShareAuthConfig `json:"auth"`
+}
+
 // CloneConfig is a fully resolved clone, i.e. the profile plus every override
 // applied by the Kotlin layer.
 type CloneConfig struct {
@@ -54,6 +69,8 @@ type Config struct {
 	Strategy          string `json:"strategy"`
 	SocksHost         string `json:"socksHost"`
 	SocksPort         int    `json:"socksPort"`
+	HevSocksPort      int    `json:"hevSocksPort"`
+	Share             ShareConfig `json:"share"`
 	UdpGwEnabled      bool   `json:"udpgwEnabled"`
 	UdpGwPort         int    `json:"udpgwPort"`
 	UdpGwRemote       string `json:"udpgwRemote"`
@@ -66,6 +83,7 @@ type Config struct {
 	ConnectTimeoutSec int    `json:"connectTimeoutSec"`
 	AutoReconnect     bool   `json:"autoReconnect"`
 	LogLevel          string `json:"logLevel"`
+	QuickProbeOnConnect bool `json:"quickProbeOnConnect"`
 
 	// Slow-DNS transport tuning.
 	SendBufferKB         int    `json:"sendBufferKb"`
@@ -86,6 +104,8 @@ type Config struct {
 // zero value, so they are seeded before Unmarshal instead of in applyDefaults.
 func defaultConfig() Config {
 	return Config{
+		Strategy:             StrategyAdaptive,
+		QuickProbeOnConnect:  true,
 		SendBufferKB:         1024,
 		RecvBufferKB:         4096,
 		Cipher:               "auto",
@@ -104,6 +124,41 @@ func (c *Config) applyDefaults() {
 	}
 	if c.SocksPort <= 0 || c.SocksPort > 65535 {
 		c.SocksPort = 10808
+	}
+	c.Share.Bind = strings.TrimSpace(c.Share.Bind)
+	if c.Share.Bind == "" {
+		c.Share.Bind = "0.0.0.0"
+	}
+	if c.Share.SocksPort <= 0 || c.Share.SocksPort > 65535 {
+		c.Share.SocksPort = c.SocksPort
+	}
+	c.Share.Auth.Mode = normalizeShareAuthMode(c.Share.Auth.Mode)
+	c.Share.Auth.Username = strings.TrimSpace(c.Share.Auth.Username)
+	if c.Share.Auth.Mode == "none" {
+		c.Share.Auth.Username = ""
+		c.Share.Auth.Password = ""
+	}
+	if c.HevSocksPort <= 0 || c.HevSocksPort > 65535 {
+		c.HevSocksPort = c.SocksPort + 1
+		if c.HevSocksPort > 65535 {
+			c.HevSocksPort = c.SocksPort - 1
+		}
+	}
+	if c.HevSocksPort <= 0 {
+		c.HevSocksPort = 1
+	}
+	publicPort := c.SocksPort
+	if c.Share.Enabled {
+		publicPort = c.Share.SocksPort
+	}
+	if c.HevSocksPort == publicPort {
+		c.HevSocksPort++
+		if c.HevSocksPort > 65535 {
+			c.HevSocksPort = c.SocksPort - 1
+			if c.HevSocksPort <= 0 {
+				c.HevSocksPort = 1
+			}
+		}
 	}
 	if c.UdpGwPort <= 0 || c.UdpGwPort > 65535 {
 		c.UdpGwPort = 7300
@@ -176,7 +231,31 @@ func (c *Config) validate() error {
 	if _, err := url.Parse("http://" + net.JoinHostPort(c.SocksHost, strconv.Itoa(c.SocksPort))); err != nil {
 		return fmt.Errorf("invalid socks address: %w", err)
 	}
+	if c.Share.Enabled {
+		if net.ParseIP(c.Share.Bind) == nil {
+			return fmt.Errorf("invalid share bind address %q", c.Share.Bind)
+		}
+		if c.Share.Auth.Mode != "none" {
+			if c.Share.Auth.Username == "" || c.Share.Auth.Password == "" {
+				return errors.New("share authentication requires both username and password")
+			}
+			if len(c.Share.Auth.Username) > 255 || len(c.Share.Auth.Password) > 255 {
+				return errors.New("share username and password must be 255 bytes or shorter")
+			}
+		}
+	}
 	return nil
+}
+
+func normalizeShareAuthMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "userpass", "user_pass", "password", "basic", "auth", "on", "true":
+		return "userpass"
+	case "", "none", "off", "false", "noauth":
+		return "none"
+	default:
+		return "none"
+	}
 }
 
 func (c *CloneConfig) applyDefaults() {
@@ -315,6 +394,31 @@ func (c Config) transportFingerprint() string {
 		DNSPollIntervalMs:    c.DNSPollIntervalMs,
 		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
 		UTLS:                 c.UTLS,
+	}
+	data, _ := json.Marshal(payload)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// shareFingerprint covers listener and authentication options. A change
+// requires rebinding SOCKS5, but never restarts clones.
+func (c Config) shareFingerprint() string {
+	payload := struct {
+		Enabled      bool
+		Bind         string
+		SocksPort    int
+		HevSocksPort int
+		AuthMode     string
+		Username     string
+		Password     string
+	}{
+		Enabled:      c.Share.Enabled,
+		Bind:         c.Share.Bind,
+		SocksPort:    c.Share.SocksPort,
+		HevSocksPort: c.HevSocksPort,
+		AuthMode:     c.Share.Auth.Mode,
+		Username:     c.Share.Auth.Username,
+		Password:     c.Share.Auth.Password,
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)

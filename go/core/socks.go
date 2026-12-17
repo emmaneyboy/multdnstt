@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 const (
 	socks5Version   = 0x05
 	socksAuthNone   = 0x00
+	socksAuthUserPass = 0x02
 	socksCmdConnect = 0x01
 	socksCmdUDPAsso = 0x03
 	socksAtypIPv4   = 0x01
@@ -38,14 +40,32 @@ const (
 	pipeHalfCloseGrace = 2 * time.Second
 )
 
-// socksServer is the local balancer that hev-socks5-tunnel connects to.
-// It exposes both CONNECT (TCP) and UDP ASSOCIATE (UDP over the pinned
-// udpgw clone), bound to 127.0.0.1 only.
+type socksAuth struct {
+	mode     string
+	username string
+	password string
+}
+
+type socksListener struct {
+	ln     net.Listener
+	auth   socksAuth
+	public bool
+	label  string
+}
+
+// socksServer exposes two TCP SOCKS5 listeners: a public/local balancer on
+// SocksHost:SocksPort (or Share.Bind:Share.SocksPort with optional auth when
+// Hotshare is on) and an internal loopback-only listener for hev-socks5-tunnel
+// on HevSocksPort. Keeping hev on its own loopback listener means share auth
+// can be enabled or changed live without restarting hev or the clones.
 type socksServer struct {
-	eng     *Engine
-	ln      net.Listener
-	udpConn *net.UDPConn
-	sem     chan struct{}
+	eng         *Engine
+	listeners   []*socksListener
+	publicAddr  string
+	shareActive bool
+	bindErr     string
+	udpConn     *net.UDPConn
+	sem         chan struct{}
 
 	ctx       context.Context
 	wg        sync.WaitGroup
@@ -53,22 +73,88 @@ type socksServer struct {
 }
 
 func newSocksServer(e *Engine) (*socksServer, error) {
-	cfg := e.config()
-	host := cfg.SocksHost
-	if host == "" {
-		host = "127.0.0.1"
+	return newSocksServerWithConfig(e, e.config())
+}
+
+func newSocksServerWithConfig(e *Engine, cfg Config) (*socksServer, error) {
+	publicHost := cfg.SocksHost
+	if publicHost == "" {
+		publicHost = "127.0.0.1"
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(cfg.SocksPort)))
+	publicPort := cfg.SocksPort
+	publicAuth := socksAuth{mode: "none"}
+	shareActive := cfg.Share.Enabled
+	publicLabel := "loopback"
+	if shareActive {
+		publicHost = cfg.Share.Bind
+		if publicHost == "" {
+			publicHost = "0.0.0.0"
+		}
+		publicPort = cfg.Share.SocksPort
+		if publicPort <= 0 || publicPort > 65535 {
+			publicPort = cfg.SocksPort
+		}
+		publicAuth = socksAuth{
+			mode:     normalizeShareAuthMode(cfg.Share.Auth.Mode),
+			username: cfg.Share.Auth.Username,
+			password: cfg.Share.Auth.Password,
+		}
+		publicLabel = "shared"
+	}
+
+	hevPort := cfg.HevSocksPort
+	if hevPort <= 0 || hevPort > 65535 {
+		hevPort = cfg.SocksPort + 1
+		if hevPort > 65535 {
+			hevPort = cfg.SocksPort - 1
+		}
+	}
+	if hevPort == publicPort {
+		hevPort++
+		if hevPort > 65535 {
+			hevPort = cfg.SocksPort - 1
+			if hevPort <= 0 {
+				hevPort = 1
+			}
+		}
+	}
+
+	var listeners []*socksListener
+	openListener := func(host string, port int, auth socksAuth, public bool, label string) (*socksListener, error) {
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("listen %s (%s): %w", addr, label, err)
+		}
+		return &socksListener{ln: ln, auth: auth, public: public, label: label}, nil
+	}
+
+	publicLn, err := openListener(publicHost, publicPort, publicAuth, true, publicLabel)
 	if err != nil {
 		return nil, err
 	}
-	udpIP := net.ParseIP(host)
+	listeners = append(listeners, publicLn)
+
+	hevLn, err := openListener("127.0.0.1", hevPort, socksAuth{mode: "none"}, false, "hev-loopback")
+	if err != nil {
+		_ = publicLn.ln.Close()
+		return nil, err
+	}
+	listeners = append(listeners, hevLn)
+
+	udpHost := "127.0.0.1"
+	if shareActive {
+		udpHost = "0.0.0.0"
+	}
+	udpIP := net.ParseIP(udpHost)
 	if udpIP == nil {
 		udpIP = net.IPv4(127, 0, 0, 1)
 	}
 	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: udpIP})
 	if err != nil {
-		_ = ln.Close()
+		for _, l := range listeners {
+			_ = l.ln.Close()
+		}
 		return nil, err
 	}
 	if cfg.RecvBufferKB > 0 {
@@ -81,21 +167,45 @@ func newSocksServer(e *Engine) (*socksServer, error) {
 	if max <= 0 {
 		max = 256
 	}
-	return &socksServer{eng: e, ln: ln, udpConn: udpConn, sem: make(chan struct{}, max)}, nil
+	return &socksServer{
+		eng:         e,
+		listeners:   listeners,
+		publicAddr:  publicLn.ln.Addr().String(),
+		shareActive: shareActive,
+		udpConn:     udpConn,
+		sem:         make(chan struct{}, max),
+	}, nil
 }
 
 func (s *socksServer) start(ctx context.Context) {
 	s.ctx = ctx
-	s.wg.Add(2)
-	go s.acceptLoop()
+	for _, l := range s.listeners {
+		s.wg.Add(1)
+		go s.acceptLoop(l)
+		authMode := l.auth.mode
+		if authMode == "" {
+			authMode = "none"
+		}
+		if l.public {
+			if s.shareActive {
+				s.eng.logs.infof("socks", "hotshare SOCKS5 listener on %s (auth=%s, udp relay %s)", l.ln.Addr(), authMode, s.udpConn.LocalAddr())
+			} else {
+				s.eng.logs.infof("socks", "socks5 balancer listening on %s (udp relay %s, auth=none)", l.ln.Addr(), s.udpConn.LocalAddr())
+			}
+		} else {
+			s.eng.logs.infof("socks", "internal hev SOCKS5 listener on %s (loopback only)", l.ln.Addr())
+		}
+	}
+	s.wg.Add(1)
 	go s.udpLoop()
-	s.eng.logs.infof("socks", "socks5 balancer listening on %s (udp relay %s)", s.ln.Addr(), s.udpConn.LocalAddr())
 }
 
 func (s *socksServer) close() {
 	s.closeOnce.Do(func() {
-		if s.ln != nil {
-			_ = s.ln.Close()
+		for _, l := range s.listeners {
+			if l != nil && l.ln != nil {
+				_ = l.ln.Close()
+			}
 		}
 		if s.udpConn != nil {
 			_ = s.udpConn.Close()
@@ -112,10 +222,10 @@ func (s *socksServer) close() {
 	}
 }
 
-func (s *socksServer) acceptLoop() {
+func (s *socksServer) acceptLoop(l *socksListener) {
 	defer s.wg.Done()
 	for {
-		conn, err := s.ln.Accept()
+		conn, err := l.ln.Accept()
 		if err != nil {
 			if s.ctx != nil && s.ctx.Err() != nil {
 				return
@@ -139,7 +249,7 @@ func (s *socksServer) acceptLoop() {
 		// stall the listener and, with it, every new SOCKS handshake while
 		// the pool is saturated.
 		s.wg.Add(1)
-		go func() {
+		go func(conn net.Conn, l *socksListener) {
 			defer s.wg.Done()
 			select {
 			case s.sem <- struct{}{}:
@@ -148,22 +258,22 @@ func (s *socksServer) acceptLoop() {
 				return
 			}
 			defer func() { <-s.sem }()
-			s.handleConn(conn)
-		}()
+			s.handleConn(conn, l)
+		}(conn, l)
 	}
 }
 
-func (s *socksServer) handleConn(conn net.Conn) {
+func (s *socksServer) handleConn(conn net.Conn, l *socksListener) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(socksHandshakeTimeout))
-	if err := s.handshake(conn); err != nil {
-		s.eng.logs.debugf("socks", "client handshake failed: %v", err)
+	if err := s.handshake(conn, l.auth); err != nil {
+		s.eng.logs.debugf("socks", "client handshake failed on %s listener: %v", l.label, err)
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
 }
 
-func (s *socksServer) handshake(conn net.Conn) error {
+func (s *socksServer) handshake(conn net.Conn, auth socksAuth) error {
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(conn, head); err != nil {
 		return err
@@ -175,19 +285,39 @@ func (s *socksServer) handshake(conn net.Conn) error {
 	if _, err := io.ReadFull(conn, methods); err != nil {
 		return err
 	}
-	noAuth := false
-	for _, m := range methods {
-		if m == socksAuthNone {
-			noAuth = true
-			break
+	if normalizeShareAuthMode(auth.mode) == "userpass" {
+		offersUserPass := false
+		for _, m := range methods {
+			if m == socksAuthUserPass {
+				offersUserPass = true
+				break
+			}
 		}
-	}
-	if !noAuth {
-		_, _ = conn.Write([]byte{socks5Version, 0xff})
-		return errors.New("client did not offer no-auth")
-	}
-	if _, err := conn.Write([]byte{socks5Version, socksAuthNone}); err != nil {
-		return err
+		if !offersUserPass {
+			_, _ = conn.Write([]byte{socks5Version, 0xff})
+			return errors.New("client did not offer username/password auth")
+		}
+		if _, err := conn.Write([]byte{socks5Version, socksAuthUserPass}); err != nil {
+			return err
+		}
+		if err := socksUserPassAuth(conn, auth); err != nil {
+			return err
+		}
+	} else {
+		noAuth := false
+		for _, m := range methods {
+			if m == socksAuthNone {
+				noAuth = true
+				break
+			}
+		}
+		if !noAuth {
+			_, _ = conn.Write([]byte{socks5Version, 0xff})
+			return errors.New("client did not offer no-auth")
+		}
+		if _, err := conn.Write([]byte{socks5Version, socksAuthNone}); err != nil {
+			return err
+		}
 	}
 
 	req, err := readSocksRequest(conn)
@@ -203,6 +333,40 @@ func (s *socksServer) handshake(conn net.Conn) error {
 		_ = writeSocksReply(conn, socksRepCmdNotSupport, nil, 0)
 		return fmt.Errorf("unsupported socks command 0x%02x", req.cmd)
 	}
+}
+
+// socksUserPassAuth implements RFC 1929 username/password authentication.
+func socksUserPassAuth(conn net.Conn, auth socksAuth) error {
+	hdr := make([]byte, 2)
+	if _, err := io.ReadFull(conn, hdr); err != nil {
+		return err
+	}
+	if hdr[0] != 0x01 {
+		return fmt.Errorf("unsupported socks auth version 0x%02x", hdr[0])
+	}
+	ulen := int(hdr[1])
+	username := make([]byte, ulen)
+	if _, err := io.ReadFull(conn, username); err != nil {
+		return err
+	}
+	plenBuf := make([]byte, 1)
+	if _, err := io.ReadFull(conn, plenBuf); err != nil {
+		return err
+	}
+	password := make([]byte, int(plenBuf[0]))
+	if _, err := io.ReadFull(conn, password); err != nil {
+		return err
+	}
+	userOK := subtle.ConstantTimeCompare(username, []byte(auth.username)) == 1
+	passOK := subtle.ConstantTimeCompare(password, []byte(auth.password)) == 1
+	if !userOK || !passOK {
+		_, _ = conn.Write([]byte{0x01, 0x01})
+		return errors.New("socks username/password rejected")
+	}
+	if _, err := conn.Write([]byte{0x01, 0x00}); err != nil {
+		return err
+	}
+	return nil
 }
 
 type socksRequest struct {
@@ -307,7 +471,13 @@ func (s *socksServer) handleUDPAssociate(conn net.Conn) error {
 		_ = writeSocksReply(conn, socksRepGeneralFail, nil, 0)
 		return errors.New("udp relay has no local address")
 	}
+	// Use the local address of the accepted TCP connection when possible: for
+	// a shared listener bound to 0.0.0.0 this is the real LAN/hotspot IP the
+	// client can reach, and for loopback it stays 127.0.0.1.
 	ip := local.IP
+	if localTCP, ok := conn.LocalAddr().(*net.TCPAddr); ok && localTCP.IP != nil && !localTCP.IP.IsUnspecified() {
+		ip = localTCP.IP
+	}
 	if ip == nil || ip.IsUnspecified() {
 		ip = net.IPv4(127, 0, 0, 1)
 	}

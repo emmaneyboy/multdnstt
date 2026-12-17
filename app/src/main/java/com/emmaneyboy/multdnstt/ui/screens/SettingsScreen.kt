@@ -34,10 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
+import com.emmaneyboy.multdnstt.data.model.ShareSettings
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.SshCipher
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
+import com.emmaneyboy.multdnstt.data.model.TransportPreset
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
 import com.emmaneyboy.multdnstt.ui.components.LabeledField
@@ -57,11 +59,13 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
     val context = LocalContext.current
 
     var draft by remember(settings) { mutableStateOf(settings) }
+    var shareDraft by remember(settings.share) { mutableStateOf(settings.share) }
     var showRestore by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
     val draftDirty = draft != settings
+    val shareDirty = shareDraft != settings.share
     val dnsDirty = draft.dns1.trim() != settings.dns1 || draft.dns2.trim() != settings.dns2
     val tunnelDirty = draft.copy(dns1 = settings.dns1, dns2 = settings.dns2) != settings
     // Shared by the Tunnel and Transport cards: both persist the same engine
@@ -89,6 +93,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                 maxReconnect = draft.maxReconnect,
                 connectTimeoutSec = draft.connectTimeoutSec,
                 kcpNoDelay = draft.kcpNoDelay,
+                quickResolverProbe = draft.quickResolverProbe,
                 dnsPollIntervalMs = draft.dnsPollIntervalMs,
                 dnsMaxPollIntervalMs = draft.dnsMaxPollIntervalMs,
             )
@@ -164,6 +169,17 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                HorizontalDivider()
+                LabeledSwitch(
+                    title = "Quick resolver probe on connect",
+                    subtitle = "Probe unmeasured assigned resolvers briefly on the first connect so the first usable path appears sooner.",
+                    checked = draft.quickResolverProbe,
+                    onCheckedChange = { draft = draft.copy(quickResolverProbe = it) },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
+                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
+                }
             }
         }
 
@@ -253,8 +269,26 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
         item {
             SectionCard(
                 title = "Transport & performance",
-                subtitle = "Slow-DNS tuning. Applied when clones reconnect; most transport changes recycle them on Apply.",
+                subtitle = "Slow-DNS tuning and presets. Applied when clones reconnect; most transport changes recycle them on Apply.",
             ) {
+                val detectedPreset = TransportPreset.detect(draft)
+                Text("Preset", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = TransportPreset.entries.map { it.wire to it.label },
+                    selected = detectedPreset?.wire ?: "custom",
+                    onSelect = { value ->
+                        TransportPreset.fromWire(value)?.let { preset ->
+                            draft = preset.applyTo(draft)
+                        }
+                    },
+                )
+                Text(
+                    detectedPreset?.description
+                        ?: "Custom values — pick a preset or keep tuning the advanced knobs below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Send buffer (KiB)",
@@ -326,7 +360,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                 }
                 Text(
                     "Connect timeout bounds DNS/SSH setup and the matching hev tunnel budget. Max reconnects is the " +
-                        "number of consecutive failed attempts before a 60 s quarantine; 0 retries forever.",
+                        "number of consecutive failed attempts before a 30 s quarantine; 0 retries forever.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -353,6 +387,59 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
                     OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
+                }
+                Text(
+                    "Presets map to the existing buffers, KCP mode, timeout and DNS poll knobs. Applying any transport change goes through the normal fingerprint reconcile and recycles clones.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Hotshare (LAN SOCKS5)",
+                subtitle = "Off keeps SOCKS5 loopback-only. On binds 0.0.0.0:${settings.socksPort} while the VPN is connected so Wi-Fi/hotspot devices can use it.",
+            ) {
+                LabeledSwitch(
+                    title = "Enable Hotshare",
+                    subtitle = "Share the existing SOCKS5 balancer with other devices. udpgw stays loopback-only.",
+                    checked = shareDraft.enabled,
+                    onCheckedChange = { shareDraft = shareDraft.copy(enabled = it) },
+                )
+                Text("Authentication", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = listOf("none" to "No auth", "userpass" to "Username & password"),
+                    selected = shareDraft.authMode,
+                    onSelect = { shareDraft = shareDraft.copy(authMode = it) },
+                )
+                if (shareDraft.authMode == "userpass") {
+                    LabeledField(
+                        "Username",
+                        shareDraft.username,
+                        { shareDraft = shareDraft.copy(username = it) },
+                    )
+                    LabeledField(
+                        "Password",
+                        shareDraft.password,
+                        { shareDraft = shareDraft.copy(password = it) },
+                        isSecret = true,
+                    )
+                }
+                Text(
+                    "The share URL/QR is generated with the current Wi-Fi or hotspot IPv4 address. Anyone with the URL can use the tunnel, so enable auth on untrusted networks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = shareDirty,
+                        onClick = { vm.applyShareSettings(shareDraft) },
+                    ) { Text("Apply Hotshare") }
+                    OutlinedButton(
+                        enabled = shareDirty,
+                        onClick = { shareDraft = settings.share },
+                    ) { Text("Discard") }
                 }
             }
         }
@@ -472,6 +559,7 @@ fun SettingsScreen(vm: MainViewModel, onOpenLogs: () -> Unit) {
             onConfirm = {
                 vm.restoreDefaults()
                 draft = AppSettings()
+                shareDraft = ShareSettings()
             },
             onDismiss = { showRestore = false },
         )

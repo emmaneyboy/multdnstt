@@ -70,6 +70,12 @@ object EngineConfigFactory {
         )
     }
 
+    /** Loopback-only SOCKS port used by hev-socks5-tunnel, separate from Hotshare. */
+    fun hevSocksPort(socksPort: Int): Int {
+        val port = socksPort.coerceIn(1024, 65535)
+        return if (port < 65535) port + 1 else port - 1
+    }
+
     fun build(state: AppState, requireClones: Boolean = true): Result<String> {
         val resolved = resolve(state)
         if (requireClones && resolved.isEmpty()) {
@@ -78,9 +84,22 @@ object EngineConfigFactory {
             )
         }
         val s = state.settings
+        val socksPort = s.socksPort.coerceIn(1024, 65535)
+        val shareAuthMode = if (s.share.authMode == "userpass") "userpass" else "none"
         val config = EngineConfig(
             strategy = s.strategy,
-            socksPort = s.socksPort.coerceIn(1024, 65535),
+            socksPort = socksPort,
+            hevSocksPort = hevSocksPort(socksPort),
+            share = EngineShare(
+                enabled = s.share.enabled,
+                bind = "0.0.0.0",
+                socksPort = socksPort,
+                auth = EngineShareAuth(
+                    mode = shareAuthMode,
+                    username = if (shareAuthMode == "userpass") s.share.username.trim() else "",
+                    password = if (shareAuthMode == "userpass") s.share.password else "",
+                ),
+            ),
             udpgwEnabled = s.udpgwEnabled,
             udpgwPort = s.udpgwPort.coerceIn(1024, 65535),
             stickyUdp = s.stickyUdp,
@@ -99,6 +118,7 @@ object EngineConfigFactory {
             tcpNoDelay = s.tcpNoDelay,
             maxReconnect = s.maxReconnect.coerceIn(0, 1000),
             kcpNoDelay = s.kcpNoDelay,
+            quickProbeOnConnect = s.quickResolverProbe,
             dnsPollIntervalMs = s.dnsPollIntervalMs.coerceIn(100, 5000),
             dnsMaxPollIntervalMs = s.dnsMaxPollIntervalMs.coerceIn(1000, 60000),
             clones = resolved.map { r ->

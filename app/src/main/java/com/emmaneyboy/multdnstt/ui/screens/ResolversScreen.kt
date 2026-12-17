@@ -40,14 +40,19 @@ import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.StateChip
 import com.emmaneyboy.multdnstt.ui.dialogs.ResolverDialog
 import com.emmaneyboy.multdnstt.util.formatRtt
+import java.util.Locale
 
 @Composable
 fun ResolversScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val probing by vm.resolversProbing.collectAsStateWithLifecycle()
     val ping = vm.pingReport.collectAsStateWithLifecycle().value
     val resolverRtt = ping?.resolvers?.associateBy { it.address }.orEmpty()
+    val resolverHealth = telemetry.engine.resolvers.associateBy { it.address }
 
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ResolverEntry?>(null) }
@@ -64,10 +69,16 @@ fun ResolversScreen(vm: MainViewModel) {
                 title = "Reusable resolver list",
                 subtitle = "Assign any number of resolvers to a clone. DoH, DoT and plain UDP are supported.",
                 action = {
-                    TextButton(onClick = { creating = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add")
+                    Row {
+                        TextButton(
+                            enabled = !probing && telemetry.engine.running,
+                            onClick = { vm.reprobeResolvers() },
+                        ) { Text(if (probing) "Probing…" else "Re-probe") }
+                        TextButton(onClick = { creating = true }) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add")
+                        }
                     }
                 },
             ) {
@@ -134,15 +145,40 @@ fun ResolversScreen(vm: MainViewModel) {
                             )
                         }
                         val rtt = resolverRtt[resolver.address]
-                        Text(
-                            if (rtt != null) {
-                                "Last probe: ${formatRtt(rtt.rttMs)}${if (rtt.ok) "" else " · ${rtt.error}"}"
-                            } else {
-                                "Not probed yet — run diagnostics to measure RTT."
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        val health = resolverHealth[resolver.address]
+                        if (health != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StateChip(health.state)
+                                Text(
+                                    "score ${health.score} · RTT ${formatRtt(health.rttMs)} · success " +
+                                        String.format(Locale.US, "%.0f%%", health.successRate * 100.0),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            Text(
+                                "fail ${health.failures} · timeouts ${health.timeouts} · soft ${health.softFailures} · " +
+                                    "streak ${health.consecutiveFailures} · used by ${health.activeClones} clone(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (health.lastError.isNotBlank()) {
+                                Text(
+                                    health.lastError,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        } else {
+                            Text(
+                                if (rtt != null) {
+                                    "Last probe: ${formatRtt(rtt.rttMs)}${if (rtt.ok) "" else " · ${rtt.error}"}"
+                                } else {
+                                    "Not probed yet — connect and run diagnostics to measure health."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Row {
                             TextButton(onClick = { editing = resolver }) {
                                 Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))

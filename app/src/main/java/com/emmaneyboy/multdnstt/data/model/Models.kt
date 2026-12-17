@@ -65,11 +65,20 @@ data class ResolverEntry(
 )
 
 @Serializable
+data class ShareSettings(
+    val enabled: Boolean = false,
+    /** none | userpass */
+    val authMode: String = "none",
+    val username: String = "",
+    val password: String = "",
+)
+
+@Serializable
 data class AppSettings(
     /** system | light | dark */
     val themeMode: String = "system",
     /** round_robin | least_conn | latency | failover | adaptive */
-    val strategy: String = "round_robin",
+    val strategy: String = "adaptive",
     val mtu: Int = 1500,
     val socksPort: Int = 10808,
     val udpgwEnabled: Boolean = true,
@@ -109,15 +118,19 @@ data class AppSettings(
      */
     val compression: Boolean = false,
     val tcpNoDelay: Boolean = true,
-    /** Consecutive failed reconnect attempts before a 60 s quarantine. 0 = unlimited. */
+    /** Consecutive failed reconnect attempts before a 30 s quarantine. 0 = unlimited. */
     val maxReconnect: Int = 5,
     val connectTimeoutSec: Int = 20,
     /** Low-latency KCP profile (fast retransmit) instead of upstream compatibility mode. */
     val kcpNoDelay: Boolean = false,
+    /** Quick direct resolver probe on first connect when several resolvers are assigned. */
+    val quickResolverProbe: Boolean = true,
     /** Initial idle downstream polling interval, in milliseconds. */
     val dnsPollIntervalMs: Int = 500,
     /** Upper bound for the exponential polling backoff, in milliseconds. */
     val dnsMaxPollIntervalMs: Int = 10000,
+    /** Hotshare LAN/hotspot SOCKS5 sharing. Disabled keeps the balancer loopback-only. */
+    val share: ShareSettings = ShareSettings(),
     /** all | bypass | only */
     val splitMode: String = "all",
     val bypassPackages: List<String> = emptyList(),
@@ -237,13 +250,72 @@ enum class Strategy(val wire: String, val label: String, val description: String
     FAILOVER("failover", "Failover / priority", "Use the highest priority healthy clone, fail over on demand"),
     ADAPTIVE(
         "adaptive",
-        "Adaptive",
-        "Blend latency, active load, recent failures and clone weight; the best overall clone wins",
+        "Adaptive (recommended)",
+        "Blend latency, active load, recent failures, priority/weight and short-term throughput; the best overall clone wins",
     ),
     ;
 
     companion object {
-        fun fromWire(value: String): Strategy = entries.firstOrNull { it.wire == value } ?: ROUND_ROBIN
+        fun fromWire(value: String): Strategy = entries.firstOrNull { it.wire == value } ?: ADAPTIVE
+    }
+}
+
+/** Named transport presets mapped onto the existing tuning knobs. */
+enum class TransportPreset(val wire: String, val label: String, val description: String) {
+    BALANCED(
+        "balanced",
+        "Balanced",
+        "Default buffers, compatibility KCP and standard DNS polling",
+    ),
+    LOW_LATENCY(
+        "low_latency",
+        "Low latency",
+        "Smaller buffers, fast-retransmit KCP, shorter timeout and faster DNS polling",
+    ),
+    MAX_THROUGHPUT(
+        "max_throughput",
+        "Max throughput",
+        "Larger smux/KCP buffers, fast retransmit, longer setup timeout and relaxed polling cap",
+    ),
+    ;
+
+    fun applyTo(settings: AppSettings): AppSettings = when (this) {
+        BALANCED -> settings.copy(
+            sendBufferKb = 1024,
+            recvBufferKb = 4096,
+            connectTimeoutSec = 20,
+            kcpNoDelay = false,
+            tcpNoDelay = true,
+            dnsPollIntervalMs = 500,
+            dnsMaxPollIntervalMs = 10000,
+        )
+
+        LOW_LATENCY -> settings.copy(
+            sendBufferKb = 512,
+            recvBufferKb = 2048,
+            connectTimeoutSec = 15,
+            kcpNoDelay = true,
+            tcpNoDelay = true,
+            dnsPollIntervalMs = 200,
+            dnsMaxPollIntervalMs = 5000,
+        )
+
+        MAX_THROUGHPUT -> settings.copy(
+            sendBufferKb = 2048,
+            recvBufferKb = 8192,
+            connectTimeoutSec = 30,
+            kcpNoDelay = true,
+            tcpNoDelay = true,
+            dnsPollIntervalMs = 350,
+            dnsMaxPollIntervalMs = 15000,
+        )
+    }
+
+    companion object {
+        fun detect(settings: AppSettings): TransportPreset? =
+            entries.firstOrNull { it.applyTo(settings) == settings }
+
+        fun fromWire(value: String): TransportPreset? = entries.firstOrNull { it.wire == value }
     }
 }
 

@@ -30,7 +30,7 @@ const (
 
 const (
 	quarantineAfter    = 5
-	quarantineDuration = 60 * time.Second
+	quarantineDuration = 30 * time.Second
 	minProbeInterval   = 10 * time.Second
 	dialTimeout        = 20 * time.Second
 	sshHandshakeGrace  = 5 * time.Second
@@ -45,10 +45,11 @@ var (
 )
 
 type cloneSession struct {
-	ssh      *ssh.Client
-	tunnel   *dnsttclient.Tunnel
-	stream   net.Conn
-	resolver string
+	ssh         *ssh.Client
+	tunnel      *dnsttclient.Tunnel
+	stream      net.Conn
+	resolver    string
+	resolverKey string
 }
 
 type dialResult struct {
@@ -286,6 +287,9 @@ func (c *clone) runHealthy() {
 				}
 				probeFailures++
 				c.setErr(err)
+				if key := c.currentResolverKey(); key != "" && c.engine != nil && c.engine.resolvers != nil {
+					c.engine.resolvers.recordSoftFailure(key, err)
+				}
 				c.logf("warn", "keep-alive probe failed (%d/%d): %v", probeFailures, recycleAfter, err)
 				if probeFailures >= recycleAfter {
 					c.setState(StateReconnecting, err.Error())
@@ -315,12 +319,15 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 	if strings.TrimSpace(c.cfg.PublicKey) == "" {
 		return nil, errors.New("profile has no dnstt public key")
 	}
-	// Zero-based attempt: the first connection uses the clone's preferred
-	// resolver (Resolvers[0]); reconnects rotate through the fallbacks.
-	resolver := c.cfg.resolverFor(c.attempt.Add(1) - 1)
+	// Zero-based attempt: the first connection uses the resolver pool's
+	// scored/spread choice (with optional quick probe-on-connect); reconnects
+	// immediately rotate away from failed or cooling-down resolvers.
+	attempt := c.attempt.Add(1) - 1
+	resolver := c.engine.pickResolver(c, attempt, ctx)
 	if resolver == nil {
 		return nil, errors.New("no enabled resolvers assigned to this clone")
 	}
+	resolverKeyValue := resolverKey(*resolver)
 
 	logf := func(level, format string, args ...any) {
 		c.logf(level, "dnstt: "+format, args...)
@@ -330,6 +337,7 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 			c.logf("warn", "compression is enabled in settings but the dnstt/SSH transport negotiates no stream compression; continuing uncompressed")
 		})
 	}
+	dialStart := time.Now()
 	tunnel, err := dnsttclient.Dial(ctx, dnsttclient.Options{
 		Domain:       c.cfg.Domain,
 		PublicKey:    c.cfg.PublicKey,
@@ -351,11 +359,20 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		DNSMaxPollInterval: time.Duration(cfg.DNSMaxPollIntervalMs) * time.Millisecond,
 	})
 	if err != nil {
+		if c.engine.resolvers != nil {
+			c.engine.resolvers.recordFailure(resolverKeyValue, err, isTimeoutError(err, ctx))
+		}
 		return nil, fmt.Errorf("dnstt %s via %q: %w", resolver.Type, resolver.Name, err)
+	}
+	if c.engine.resolvers != nil {
+		c.engine.resolvers.recordSuccess(resolverKeyValue, time.Since(dialStart))
 	}
 
 	stream, err := tunnel.OpenStream()
 	if err != nil {
+		if c.engine.resolvers != nil {
+			c.engine.resolvers.recordSoftFailure(resolverKeyValue, err)
+		}
 		_ = tunnel.Close()
 		return nil, fmt.Errorf("open dnstt stream: %w", err)
 	}
@@ -367,7 +384,13 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		return nil, fmt.Errorf("ssh handshake: %w", err)
 	}
 
-	return &cloneSession{ssh: sshClient, tunnel: tunnel, stream: stream, resolver: resolver.Address}, nil
+	return &cloneSession{
+		ssh:         sshClient,
+		tunnel:      tunnel,
+		stream:      stream,
+		resolver:    resolver.Address,
+		resolverKey: resolverKeyValue,
+	}, nil
 }
 
 func (c *clone) handshakeSSH(ctx context.Context, stream net.Conn) (*ssh.Client, error) {
@@ -435,6 +458,9 @@ func (c *clone) installSession(sess *cloneSession) {
 	c.lastErr = ""
 	c.startedAt = time.Now()
 	c.mu.Unlock()
+	if c.engine != nil && c.engine.resolvers != nil && sess.resolverKey != "" {
+		c.engine.resolvers.setActive(sess.resolverKey, 1)
+	}
 }
 
 func (c *clone) closeSession() {
@@ -444,6 +470,9 @@ func (c *clone) closeSession() {
 	c.mu.Unlock()
 	if sess == nil {
 		return
+	}
+	if c.engine != nil && c.engine.resolvers != nil && sess.resolverKey != "" {
+		c.engine.resolvers.setActive(sess.resolverKey, -1)
 	}
 	if sess.ssh != nil {
 		_ = sess.ssh.Close()
@@ -548,6 +577,33 @@ func (c *clone) setState(state HealthState, errText string) {
 		c.softFailures = 0
 	}
 	c.mu.Unlock()
+	if c.engine != nil && (state == StateDegraded || state == StateReconnecting || state == StateQuarantined || state == StateStopped) {
+		c.engine.udpgwCloneDegraded(c.cfg.ID)
+	}
+}
+
+// currentResolverKey returns the pool key of the active session's resolver.
+func (c *clone) currentResolverKey() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.sess == nil {
+		return ""
+	}
+	return c.sess.resolverKey
+}
+
+// recoverNow is the one-tap recovery path for a clone: reset consecutive
+// failures and wake any backoff/quarantine sleep immediately.
+func (c *clone) recoverNow() {
+	c.mu.Lock()
+	c.failures = 0
+	c.softFailures = 0
+	c.lastErr = ""
+	if c.state == StateQuarantined {
+		c.state = StateReconnecting
+	}
+	c.mu.Unlock()
+	c.triggerReconnect()
 }
 
 func (c *clone) setErr(err error) {
@@ -653,10 +709,10 @@ func sshCipherPreference(cipher string) []string {
 	return out
 }
 
-// adaptiveScore blends measured latency, active load, recent failures and the
-// configured weight. Lower is better. An unmeasured clone is treated as a
-// mid-latency candidate so it is probed without being preferred over a known
-// healthy clone.
+// adaptiveScore blends measured latency, active load, recent failures,
+// soft-failure signals, priority/weight and short-term throughput. Lower is
+// better. An unmeasured clone is treated as a mid-latency candidate so it is
+// probed without being preferred over a known healthy clone.
 func (c *clone) adaptiveScore() int64 {
 	c.mu.RLock()
 	latency := c.latencyMs
@@ -672,12 +728,32 @@ func (c *clone) adaptiveScore() int64 {
 	if weight < 1 {
 		weight = 1
 	}
-	score := latency + c.activeLoad()*250
-	score += int64(failures) * 2000
-	score += int64(softFailures) * 1000
-	score += int64(priority) * 50
-	score = score * 10 / int64(weight)
-	return score
+	score := float64(latency)
+	score += float64(c.activeLoad()) * 180.0
+	score += float64(failures) * 1800.0
+	score += float64(softFailures) * 900.0
+	score += float64(priority) * 40.0
+	if tp := c.throughputBps(); tp > 0 {
+		bonus := tp / 1024.0 * 40.0
+		if bonus > 1200.0 {
+			bonus = 1200.0
+		}
+		score -= bonus
+	}
+	if c.recentSuccess(30 * time.Second) {
+		score -= 150.0
+	}
+	if score < 10.0 {
+		score = 10.0
+	}
+	score = score * 10.0 / float64(weight)
+	return int64(score)
+}
+
+func (c *clone) throughputBps() float64 {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	return c.txBps + c.rxBps
 }
 
 func (c *clone) triggerReconnect() {
@@ -770,8 +846,25 @@ func (c *clone) snapshot(now time.Time) CloneSnapshot {
 	resolver := c.resolver
 	latency := c.latencyMs
 	failures := c.failures
+	softFailures := c.softFailures
 	started := c.startedAt
 	c.mu.RUnlock()
+
+	resolverState := ""
+	var resolverScore int64
+	if c.engine != nil && c.engine.resolvers != nil && resolver != "" {
+		for _, r := range c.cfg.Resolvers {
+			if r.Address == resolver {
+				resolverState, resolverScore = c.engine.resolvers.health(r)
+				break
+			}
+		}
+	}
+	failureStreak := failures
+	if failureStreak == 0 {
+		failureStreak = softFailures
+	}
+	score := c.adaptiveScore() / 10
 
 	tx, rx := c.txBytes.Load(), c.rxBytes.Load()
 	c.rateMu.Lock()
@@ -812,11 +905,16 @@ func (c *clone) snapshot(now time.Time) CloneSnapshot {
 		RxBytes:     rx,
 		TxBps:       txBps,
 		RxBps:       rxBps,
-		ActiveConns: c.activeConns.Load(),
-		TotalConns:  c.totalConns.Load(),
-		Failures:    failures,
-		LastError:   lastErr,
-		UptimeMs:    uptime,
+		ActiveConns:   c.activeConns.Load(),
+		TotalConns:    c.totalConns.Load(),
+		Failures:      failures,
+		FailureStreak: failureStreak,
+		SoftFailures:  softFailures,
+		Score:         score,
+		ResolverState: resolverState,
+		ResolverScore: resolverScore,
+		LastError:     lastErr,
+		UptimeMs:      uptime,
 	}
 }
 

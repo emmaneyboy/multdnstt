@@ -22,9 +22,17 @@ Package: `com.emmaneyboy.multdnstt` · App name: `multdnstt`
 ## 1. What it does
 
 * Runs **N dnstt tunnel clones** in-process, each with its own DNS resolver
-  assignment, SSH transport and health supervisor.
+  assignment, SSH transport and health supervisor. Resolvers are scored
+  continuously (RTT, success rate, timeouts, soft failures), fallback
+  resolvers keep being probed in the background, and clones spread across
+  healthy resolvers instead of crowding one throttled resolver.
 * Exposes a **local SOCKS5 balancer on `127.0.0.1:10808`** (TCP CONNECT + UDP
-  ASSOCIATE) used by hev-socks5-tunnel.
+  ASSOCIATE) used by hev-socks5-tunnel. Optional **Hotshare** can bind the
+  same SOCKS5 balancer on `0.0.0.0` (LAN/Wi-Fi/hotspot) with optional
+  username/password auth and a QR code; udpgw stays loopback-only.
+* Named transport presets (**Balanced**, **Low latency**, **Max throughput**)
+  map onto the existing buffers/KCP/timeout/poll knobs and reconcile through
+  the normal clone fingerprint path.
 * Relays UDP through **SSH direct-tcpip to `127.0.0.1:7300`** using the badvpn
   **udpgw** framing, pinned to one healthy clone at a time with automatic
   failover. A local `127.0.0.1:7300` forwarder is also provided.
@@ -279,16 +287,37 @@ in all/bypass modes (`addDisallowedApplication(packageName)`); only mode uses
 `addAllowedApplication` for each selected package.
 
 ### Load balancing
+* **Adaptive (recommended default)** — blends latency, active load, recent
+  failures, priority and weight; the lowest score wins and the choice
+  re-evaluates on every pick.
 * **Round robin** — weighted by each clone's `weight`.
 * **Lowest load** — fewest active connections.
 * **Latency weighted** — lowest keep-alive RTT + connection bias.
 * **Failover / priority** — lowest priority value first.
-* **Adaptive** — blends latency, active load, recent failures, priority and
-  weight; the lowest score wins and the choice re-evaluates on every pick.
+* Resolver scoring runs continuously; degraded or cooling-down resolvers are
+  rotated away from quickly and recovered by background probes, while
+  Quick resolver probe on connect finds a usable path sooner.
 
 New connections only use healthy clones; degraded clones are used as a last
 resort. TCP setup retries up to three distinct clones before reporting failure.
 UDP is pinned and re-pinned independently.
+
+### Hotshare + QR
+While the VPN is connected, **Hotshare** can optionally share the existing
+SOCKS5 balancer on the local Wi-Fi or hotspot. Off keeps the balancer
+loopback-only. When on, the app shows the reachable LAN/hotspot IPv4, a
+`socks5://` URL (optionally with username/password auth) and a high-contrast
+QR code that refreshes when the address or credentials change. udpgw is never
+exposed. Use auth on untrusted networks; all shared clients use this phone's
+tunnel bandwidth.
+
+### Diagnostics
+Shows per-clone and per-resolver RTT, live resolver health/score/success rate,
+failure streaks, timeouts and soft failures, plus UDP health
+(healthy/degraded/unavailable). One-tap actions re-probe resolvers and
+recover/re-probe individual clones without tearing down healthy clones.
+Also shows UDPGW status, pinned clone, datagram/failover counters and
+battery-optimization state.
 
 ### Keep-alive
 Configurable health-probe interval (seconds, minimum 10) and forward target
@@ -301,8 +330,8 @@ clone `Degraded`; three recycle only that clone's transport.
 
 ### Diagnostics
 Measures overall reachability and per-clone/per-resolver RTT without restarting
-anything. Also shows UDPGW status, pinned clone, datagram/failover counters and
-battery-optimization state.
+anything. Live resolver health and UDPGW status (including pinned clone health,
+datagram/failover counters) and battery-optimization state are shown.
 
 ### Logs
 Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
@@ -322,13 +351,14 @@ keep normal back navigation. Minimize keeps the tunnel and UI state ready; Quit
 closes the task while the foreground VPN continues if connected.
 
 ### Settings
-Theme (system/light/dark), strategy (including **adaptive**), MTU, SOCKS port,
+Theme (system/light/dark), strategy (adaptive recommended default), MTU, SOCKS port,
 health probe interval and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6
 routing (default off), UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage
 (uTLS or standard Go TLS), max connections, log level, automatic reconnect,
-battery helpers, profile export/import, reset traffic, live logs, and **Restore
-default settings** (confirmation dialog; profiles, resolvers and clones are
-preserved).
+battery helpers, profile export/import, reset traffic, live logs, **Hotshare**
+(LAN SOCKS5 toggle + optional auth), quick resolver probe-on-connect, and
+**Restore default settings** (confirmation dialog; profiles, resolvers and clones
+are preserved).
 
 **Transport & performance** exposes slow-DNS tuning: send/receive buffers
 (smux stream window + KCP window + socket buffers), preferred SSH cipher
@@ -382,8 +412,11 @@ because they are applied when a new DNS/SSH session is built.
 
 ## 9. Security notes
 
-* The SOCKS balancer binds loopback only (`127.0.0.1:10808`), as does the UDPGW
-  bridge (`127.0.0.1:7300`). No LAN exposure.
+* The SOCKS balancer binds loopback only (`127.0.0.1:10808`) unless **Hotshare**
+  is explicitly enabled, in which case it binds `0.0.0.0:10808` with optional
+  username/password auth; hev uses a separate internal loopback listener. The
+  udpgw bridge always binds loopback only (`127.0.0.1:7300`). No LAN exposure
+  happens by default.
 * Secrets are persisted in app-private DataStore storage. They are masked in the
   UI, but exported profiles/share strings **include secrets** — handle them as
   sensitive.
@@ -405,6 +438,7 @@ because they are applied when a new DNS/SSH session is built.
 | Go | stable at build time (module `go 1.24`) |
 | gomobile | `golang.org/x/mobile` latest at build time |
 | hev-socks5-tunnel | 2.21.0 |
+| QR | ZXing core 3.5.3 |
 | dnstt client | Original bamsoftware dnstt `20260501` (vendored, KCP/smux/Noise) |
 
 ---
@@ -418,6 +452,14 @@ because they are applied when a new DNS/SSH session is built.
   resolves app hostnames, so it must have a working system resolver; run
   `udpgw` with `--max-clients` at least equal to your clone count (badvpn
   defaults to 3) if you use several clones or non-sticky UDP.
+* **Adaptive balancing and resolver health** — clones are compared by
+  latency/load/failures/priority/weight/throughput; resolvers have live scores
+  and are probed in the background so lossy/throttled resolvers are avoided.
+* **Quarantine** — after `maxReconnect` failed attempts a clone rests for 30 s;
+  the Recover button wakes it immediately without touching other clones.
+* **Hotshare** — enable it from Dashboard or Settings; the QR/URL is only shown
+  while the VPN is connected, share is on, and a Wi-Fi/hotspot IPv4 exists. Use
+  username/password auth on shared networks.
 * **Tunnel stays in Connecting / payload too small** → confirm the server runs
   the original dnstt (not a vaydns-only mode), the public key is the server's
   64-hex Noise key, and the tunnel domain is short enough to leave at least

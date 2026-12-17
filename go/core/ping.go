@@ -19,6 +19,7 @@ type PingRequest struct {
 	Target           string `json:"target"`
 	TimeoutMs        int    `json:"timeoutMs"`
 	IncludeResolvers bool   `json:"includeResolvers"`
+	ResolversOnly    bool   `json:"resolversOnly"`
 }
 
 // PingTarget is a single reachability result.
@@ -30,25 +31,40 @@ type PingTarget struct {
 
 // PingClone is the per-clone diagnostic row.
 type PingClone struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	OK       bool   `json:"ok"`
-	RTTMs    int64  `json:"rttMs"`
-	Error    string `json:"error"`
-	Target   string `json:"target"`
-	UptimeMs int64  `json:"uptimeMs"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	State         string `json:"state"`
+	OK            bool   `json:"ok"`
+	RTTMs         int64  `json:"rttMs"`
+	Error         string `json:"error"`
+	Target        string `json:"target"`
+	UptimeMs      int64  `json:"uptimeMs"`
+	Resolver      string `json:"resolver"`
+	FailureStreak int    `json:"failureStreak"`
+	SoftFailures  int    `json:"softFailures"`
+	Score         int64  `json:"score"`
+	LastError     string `json:"lastError"`
 }
 
 // PingResolver is the per-resolver diagnostic row.
 type PingResolver struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	Type    string `json:"type"`
-	OK      bool   `json:"ok"`
-	RTTMs   int64  `json:"rttMs"`
-	Error   string `json:"error"`
+	ID                  string  `json:"id"`
+	Name                string  `json:"name"`
+	Address             string  `json:"address"`
+	Type                string  `json:"type"`
+	OK                  bool    `json:"ok"`
+	RTTMs               int64   `json:"rttMs"`
+	Error               string  `json:"error"`
+	State               string  `json:"state"`
+	Score               int64   `json:"score"`
+	SuccessRate         float64 `json:"successRate"`
+	Successes           int64   `json:"successes"`
+	Failures            int64   `json:"failures"`
+	Timeouts            int64   `json:"timeouts"`
+	SoftFailures        int64   `json:"softFailures"`
+	ConsecutiveFailures int     `json:"consecutiveFailures"`
+	LastProbeMs         int64   `json:"lastProbeMs"`
+	LastError           string  `json:"lastError"`
 }
 
 // PingReport is the JSON payload returned by Engine.Ping.
@@ -100,32 +116,34 @@ func (e *Engine) Ping(requestJSON string) string {
 	}
 
 	clones := e.cloneList()
-	if req.CloneID != "" {
-		filtered := make([]*clone, 0, 1)
-		for _, c := range clones {
-			if c.cfg.ID == req.CloneID {
-				filtered = append(filtered, c)
+	if !req.ResolversOnly {
+		if req.CloneID != "" {
+			filtered := make([]*clone, 0, 1)
+			for _, c := range clones {
+				if c.cfg.ID == req.CloneID {
+					filtered = append(filtered, c)
+				}
 			}
+			clones = filtered
 		}
-		clones = filtered
-	}
 
-	cloneResults := make([]PingClone, len(clones))
-	var wg sync.WaitGroup
-	for i, c := range clones {
-		wg.Add(1)
-		go func(i int, c *clone) {
-			defer wg.Done()
-			cloneResults[i] = pingClone(c, req.Target, timeout)
-		}(i, c)
+		cloneResults := make([]PingClone, len(clones))
+		var wg sync.WaitGroup
+		for i, c := range clones {
+			wg.Add(1)
+			go func(i int, c *clone) {
+				defer wg.Done()
+				cloneResults[i] = pingClone(c, req.Target, timeout)
+			}(i, c)
+		}
+		wg.Wait()
+		report.Clones = cloneResults
 	}
-	wg.Wait()
-	report.Clones = cloneResults
 
 	var bestClone *PingClone
-	for i := range cloneResults {
-		if cloneResults[i].OK && (bestClone == nil || cloneResults[i].RTTMs < bestClone.RTTMs) {
-			bestClone = &cloneResults[i]
+	for i := range report.Clones {
+		if report.Clones[i].OK && (bestClone == nil || report.Clones[i].RTTMs < bestClone.RTTMs) {
+			bestClone = &report.Clones[i]
 		}
 	}
 	if bestClone != nil {
@@ -133,7 +151,7 @@ func (e *Engine) Ping(requestJSON string) string {
 		report.Message = fmt.Sprintf("reachable through %s", bestClone.Name)
 	}
 
-	if req.IncludeResolvers {
+	if req.IncludeResolvers || req.ResolversOnly {
 		resolvers := uniqueResolvers(e)
 		resolverResults := make([]PingResolver, len(resolvers))
 		var rwg sync.WaitGroup
@@ -161,7 +179,11 @@ func (e *Engine) Ping(requestJSON string) string {
 		}
 		if any {
 			report.Overall = PingTarget{OK: true, RTTMs: minRTT}
-			report.Message = "resolvers are reachable, but no clone completed the tunnel probe"
+			if req.ResolversOnly {
+				report.Message = fmt.Sprintf("re-probed %d resolver(s); fastest %d ms", len(report.Resolvers), minRTT)
+			} else {
+				report.Message = "resolvers are reachable, but no clone completed the tunnel probe"
+			}
 		}
 	}
 	if !report.Overall.OK {
@@ -187,7 +209,17 @@ func pingClone(c *clone, target string, timeout time.Duration) PingClone {
 	if !c.startedAt.IsZero() {
 		out.UptimeMs = time.Since(c.startedAt).Milliseconds()
 	}
+	if c.sess != nil {
+		out.Resolver = c.sess.resolver
+	}
+	out.FailureStreak = c.failures
+	if out.FailureStreak == 0 {
+		out.FailureStreak = c.softFailures
+	}
+	out.SoftFailures = c.softFailures
+	out.LastError = c.lastErr
 	c.mu.RUnlock()
+	out.Score = c.adaptiveScore() / 10
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -224,13 +256,41 @@ func pingResolver(e *Engine, r ResolverConfig, timeout time.Duration) PingResolv
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	if err := resolverProbe(ctx, e, r, timeout); err != nil {
+	err := resolverProbe(ctx, e, r, timeout)
+	key := resolverKey(r)
+	if err != nil {
+		if e.resolvers != nil {
+			e.resolvers.recordProbe(key, 0, err, isTimeoutError(err, ctx))
+		}
 		out.Error = err.Error()
+		fillPingResolver(e, r, &out)
 		return out
 	}
+	rtt := time.Since(start)
+	if e.resolvers != nil {
+		e.resolvers.recordProbe(key, rtt, nil, false)
+	}
 	out.OK = true
-	out.RTTMs = time.Since(start).Milliseconds()
+	out.RTTMs = rtt.Milliseconds()
+	fillPingResolver(e, r, &out)
 	return out
+}
+
+func fillPingResolver(e *Engine, r ResolverConfig, out *PingResolver) {
+	if e == nil || e.resolvers == nil {
+		return
+	}
+	snap := e.resolvers.snapshotFor(r)
+	out.State = snap.State
+	out.Score = snap.Score
+	out.SuccessRate = snap.SuccessRate
+	out.Successes = snap.Successes
+	out.Failures = snap.Failures
+	out.Timeouts = snap.Timeouts
+	out.SoftFailures = snap.SoftFailures
+	out.ConsecutiveFailures = snap.ConsecutiveFailures
+	out.LastProbeMs = snap.LastProbeMs
+	out.LastError = snap.LastError
 }
 
 func resolverProbe(ctx context.Context, e *Engine, r ResolverConfig, timeout time.Duration) error {

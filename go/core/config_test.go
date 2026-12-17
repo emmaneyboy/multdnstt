@@ -7,8 +7,8 @@ func TestParseConfigAppliesTransportDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig: %v", err)
 	}
-	if cfg.Strategy != StrategyRoundRobin {
-		t.Fatalf("strategy = %q, want %q", cfg.Strategy, StrategyRoundRobin)
+	if cfg.Strategy != StrategyAdaptive {
+		t.Fatalf("strategy = %q, want %q", cfg.Strategy, StrategyAdaptive)
 	}
 	if cfg.SendBufferKB != 1024 || cfg.RecvBufferKB != 4096 {
 		t.Fatalf("buffers = %d/%d, want 1024/4096", cfg.SendBufferKB, cfg.RecvBufferKB)
@@ -69,5 +69,37 @@ func TestTransportFingerprintTracksGlobalBuffers(t *testing.T) {
 	changed.SendBufferKB = base.SendBufferKB + 1
 	if base.transportFingerprint() == changed.transportFingerprint() {
 		t.Fatal("transport fingerprint did not change when the send buffer changed")
+	}
+}
+
+func TestShareDefaultsAndFingerprint(t *testing.T) {
+	cfg, err := parseConfig(`{"clones":[]}`)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.Share.Enabled {
+		t.Fatal("share must default to disabled")
+	}
+	if cfg.HevSocksPort == cfg.SocksPort {
+		t.Fatalf("hevSocksPort %d must differ from public socksPort %d", cfg.HevSocksPort, cfg.SocksPort)
+	}
+	changed := cfg
+	changed.Share.Enabled = true
+	changed.Share.Auth = ShareAuthConfig{Mode: "userpass", Username: "u", Password: "p"}
+	if cfg.shareFingerprint() == changed.shareFingerprint() {
+		t.Fatal("share fingerprint did not change when share settings changed")
+	}
+}
+
+func TestShareAuthValidation(t *testing.T) {
+	if _, err := parseConfig(`{"share":{"enabled":true,"bind":"0.0.0.0","socksPort":10808,"auth":{"mode":"userpass","username":"u","password":""}},"clones":[]}`); err == nil {
+		t.Fatal("expected empty share password to be rejected")
+	}
+	cfg, err := parseConfig(`{"share":{"enabled":true,"bind":"0.0.0.0","socksPort":10808,"auth":{"mode":"userpass","username":"u","password":"p"}},"clones":[]}`)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.Share.Auth.Mode != "userpass" || !cfg.Share.Enabled {
+		t.Fatalf("unexpected share config: %+v", cfg.Share)
 	}
 }

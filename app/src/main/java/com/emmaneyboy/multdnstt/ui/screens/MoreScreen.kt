@@ -20,10 +20,12 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -76,6 +78,24 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!batteryIgnored) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            runCatching { context.startActivity(BatteryOptimization.requestIgnoreIntent(context)) }
+                                .onFailure { runCatching { context.startActivity(BatteryOptimization.settingsIntent()) } }
+                        }) { Text("Request exemption") }
+                        val oem = remember { BatteryOptimization.oemIntent(context) }
+                        if (oem != null) {
+                            OutlinedButton(onClick = { runCatching { context.startActivity(oem) } }) {
+                                Text("OEM autostart")
+                            }
+                        } else {
+                            OutlinedButton(onClick = {
+                                runCatching { context.startActivity(BatteryOptimization.settingsIntent()) }
+                            }) { Text("Battery settings") }
+                        }
+                    }
+                }
             }
         }
         item {
@@ -93,7 +113,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
                     }
                 }
                 Text(
-                    "All traffic stays local: the SOCKS balancer binds 127.0.0.1:10808 and the udpgw bridge 127.0.0.1:7300.",
+                    "The SOCKS5 balancer stays on 127.0.0.1 unless Hotshare is explicitly enabled; the udpgw bridge is always loopback-only (127.0.0.1:7300).",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

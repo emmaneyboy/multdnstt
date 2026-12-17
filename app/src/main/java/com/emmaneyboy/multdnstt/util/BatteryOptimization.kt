@@ -56,10 +56,12 @@ object BatteryOptimization {
     }
 
     val tips: List<String> = listOf(
-        "Allow multdnstt to ignore battery optimisation so Android never freezes clones in the background.",
-        "On Xiaomi/POCO also enable \"Autostart\" and set battery saver to \"No restrictions\".",
-        "On Huawei/Honor enable \"Manual launch management\" and disable the power-intensive prompt.",
-        "On Samsung set the app to \"Unrestricted\" under Battery → Background usage limits.",
+        "Allow multdnstt to ignore battery optimisation so Android never freezes clones or the foreground VPN in the background.",
         "Keep the persistent VPN notification visible: swiping it away lets some OEMs kill the service.",
+        "Xiaomi/POCO: enable Autostart, set battery saver to No restrictions, and lock the app in Recents.",
+        "Huawei/Honor: enable Manual launch management, allow background activity, and disable the power-intensive prompt.",
+        "Samsung: set the app to Unrestricted under Battery → Background usage limits and disable Sleeping apps.",
+        "OnePlus/OPPO/realme: allow Auto-launch and Background activity, and set battery usage to Unrestricted.",
+        "If the tunnel drops when the screen is off, whitelist multdnstt in the OEM battery/autostart manager rather than only Android's battery setting.",
     )
 }

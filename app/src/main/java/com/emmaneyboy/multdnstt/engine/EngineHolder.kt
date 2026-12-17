@@ -89,4 +89,9 @@ object EngineHolder {
             json.decodeFromString(PingReport.serializer(), e.ping(json.encodeToString(PingRequest.serializer(), request)))
         }.getOrNull()
     }
+
+    fun recoverClone(id: String): Boolean {
+        val e = current() ?: return false
+        return runCatching { e.recoverClone(id) }.getOrDefault(false)
+    }
 }

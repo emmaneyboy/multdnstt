@@ -51,5 +51,7 @@ fun stateLabel(state: String): String = when (state) {
     "connecting" -> "Connecting"
     "disabled" -> "Disabled"
     "stopped" -> "Stopped"
+    "unknown" -> "Unknown"
+    "unavailable" -> "Unavailable"
     else -> state.replaceFirstChar { it.uppercase() }
 }

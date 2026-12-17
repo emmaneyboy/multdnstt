@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,6 +45,7 @@ import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.engine.CloneSnapshot
 import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
+import com.emmaneyboy.multdnstt.engine.ResolverSnapshot
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
@@ -61,6 +63,7 @@ fun ClonesScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val snapshots = telemetry.engine.clones.associateBy { it.id }
+    val resolverHealth = telemetry.engine.resolvers.associateBy { it.address }
     val resolved = remember(state) { EngineConfigFactory.resolve(state).associateBy { it.spec.id } }
 
     var showAdd by remember { mutableStateOf(false) }
@@ -137,6 +140,7 @@ fun ClonesScreen(vm: MainViewModel) {
                 CloneCard(
                     spec = spec,
                     snapshot = snapshot,
+                    resolverHealth = resolverHealth[snapshot?.resolver.orEmpty()],
                     profileName = info?.profile?.name ?: "missing profile",
                     domain = info?.domain.orEmpty(),
                     resolverNames = info?.resolvers
@@ -151,6 +155,7 @@ fun ClonesScreen(vm: MainViewModel) {
                     onDelete = { deleting = spec },
                     onDuplicate = { vm.duplicateClone(spec.id) },
                     onShuffleResolver = { vm.reshuffleCloneResolver(spec.id) },
+                    onRecover = { vm.recoverClone(spec.id) },
                 )
             }
         }
@@ -208,6 +213,7 @@ fun ClonesScreen(vm: MainViewModel) {
 private fun CloneCard(
     spec: CloneSpec,
     snapshot: CloneSnapshot?,
+    resolverHealth: ResolverSnapshot?,
     profileName: String,
     domain: String,
     resolverNames: String,
@@ -216,6 +222,7 @@ private fun CloneCard(
     onDelete: () -> Unit,
     onDuplicate: () -> Unit,
     onShuffleResolver: () -> Unit,
+    onRecover: () -> Unit,
 ) {
     val state = snapshot?.state ?: if (spec.enabled) "stopped" else "disabled"
     Card(
@@ -255,6 +262,12 @@ private fun CloneCard(
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+            Text(
+                "score ${snapshot?.score ?: 0} · fail streak ${snapshot?.failureStreak ?: 0} · " +
+                    "soft ${snapshot?.softFailures ?: 0}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             Text(
                 text = "TX ${formatBytes(snapshot?.txBytes ?: 0)} · RX ${formatBytes(snapshot?.rxBytes ?: 0)} · " +
@@ -267,6 +280,18 @@ private fun CloneCard(
                     resolverNames,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (resolverHealth != null) {
+                Text(
+                    "resolver ${resolverHealth.state} · score ${resolverHealth.score} · RTT ${formatRtt(resolverHealth.rttMs)}" +
+                        " · fail ${resolverHealth.failures} (timeouts ${resolverHealth.timeouts})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (resolverHealth.state == "healthy") {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                 )
             }
 
@@ -302,6 +327,11 @@ private fun CloneCard(
                     Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Shuffle resolver")
+                }
+                TextButton(onClick = onRecover) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Recover")
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
