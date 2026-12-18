@@ -19,11 +19,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +43,9 @@ import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
 import com.emmaneyboy.multdnstt.util.HotshareUrl
 import com.emmaneyboy.multdnstt.vpn.VpnState
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 @Composable
-fun HotshareScreen(vm: MainViewModel, onConnectLink: (String) -> Unit) {
+fun HotshareScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
@@ -79,6 +74,13 @@ fun HotshareScreen(vm: MainViewModel, onConnectLink: (String) -> Unit) {
                     checked = settings.share.enabled,
                     onCheckedChange = { vm.setHotshareEnabled(it) },
                 )
+                if (settings.share.enabled && !connected) {
+                    Text(
+                        "Sharing starts as soon as the VPN is connected.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (snapshot.share.lastError.isNotBlank()) {
                     Text(
                         "Listener error: ${snapshot.share.lastError}",
@@ -195,75 +197,6 @@ fun HotshareScreen(vm: MainViewModel, onConnectLink: (String) -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-            }
-        }
-
-        if (!vpnState.isActive) {
-            item {
-                var link by rememberSaveable { mutableStateOf("") }
-                val scanContext = LocalContext.current
-                var expanded by rememberSaveable { mutableStateOf(false) }
-                SectionCard(
-                    title = "Use a shared link",
-                    subtitle = "Connect through another device's Hotshare",
-                    action = {
-                        TextButton(onClick = { expanded = !expanded }) {
-                            Text(if (expanded) "Hide" else "Show")
-                        }
-                    },
-                ) {
-                    if (expanded) {
-                    Text(
-                        "Paste the socks5:// link from another device's Hotshare to route this phone " +
-                            "through it, with no extra app. Uses the VPN, so all apps are covered.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = link,
-                        onValueChange = { link = it },
-                        label = { Text("socks5://user:pass@192.168.43.1:10808") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val options = GmsBarcodeScannerOptions.Builder()
-                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                                    .build()
-                                GmsBarcodeScanning.getClient(scanContext, options)
-                                    .startScan()
-                                    .addOnSuccessListener { code ->
-                                        val value = code.rawValue.orEmpty().trim()
-                                        if (value.isNotEmpty()) {
-                                            link = value
-                                            // Connect straight away: scanning is the whole setup.
-                                            onConnectLink(value)
-                                        }
-                                    }
-                                    .addOnFailureListener {
-                                        Toast.makeText(
-                                            scanContext,
-                                            "Scanner unavailable: ${it.message ?: "try again"}",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Scan QR")
-                        }
-                        Button(
-                            onClick = { onConnectLink(link) },
-                            enabled = link.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Connect via link")
-                        }
-                    }
                     }
                 }
             }

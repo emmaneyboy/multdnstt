@@ -1,6 +1,15 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
-import android.content.Intent
+import android.widget.Toast
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import com.emmaneyboy.multdnstt.ui.components.SpeedChart
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -40,7 +48,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
@@ -61,11 +68,11 @@ fun DashboardScreen(
     vm: MainViewModel,
     onNavigate: (String) -> Unit,
     onToggleVpn: () -> Unit,
+    onConnectLink: (String) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
-    val context = LocalContext.current
 
     val snapshot = telemetry.engine
     val clones = snapshot.clones
@@ -74,9 +81,8 @@ fun DashboardScreen(
     val rxBytes = if (usingTun) telemetry.tunRxBytes else snapshot.totalRxBytes
     val txBps = if (usingTun) telemetry.tunTxBps else snapshot.txBps
     val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
-    val totalBps = txBps + rxBps
+    val speedHistory by vm.speedHistory.collectAsStateWithLifecycle()
     val connected = vpnState is VpnState.Connected
-    val mode = SplitMode.fromWire(state.settings.splitMode)
 
     val statusTitle = when (vpnState) {
         is VpnState.Connected -> "Connected"
@@ -154,21 +160,89 @@ fun DashboardScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Split tunneling",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MiniStat("Strategy", Strategy.fromWire(state.settings.strategy).label, Modifier.weight(1f))
+                    MiniStat(
+                        "SOCKS",
+                        snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" },
+                        Modifier.weight(1.3f),
+                        monospace = true,
                     )
-                    TextButton(onClick = { onNavigate(Routes.SPLIT) }) { Text(mode.label) }
+                    MiniStat("MTU", state.settings.mtu.toString(), Modifier.weight(0.7f))
                 }
-                KeyValueRow("Strategy", Strategy.fromWire(state.settings.strategy).label)
-                KeyValueRow(
-                    "SOCKS",
-                    snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" },
-                    monospace = true,
-                )
-                KeyValueRow("MTU", state.settings.mtu.toString())
+            }
+        }
+
+        // Hidden while a VPN session is up or starting; returns once disconnected.
+        if (!vpnState.isActive) {
+            item {
+                var link by rememberSaveable { mutableStateOf("") }
+                val scanContext = LocalContext.current
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                SectionCard(
+                    title = "Use a shared link",
+                    subtitle = "Connect through another device's Hotshare",
+                    action = {
+                        TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "Hide" else "Show")
+                        }
+                    },
+                ) {
+                    if (expanded) {
+                    Text(
+                        "Paste the socks5:// link from another device's Hotshare to route this phone " +
+                            "through it, with no extra app. Uses the VPN, so all apps are covered.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = { link = it },
+                        label = { Text("socks5://user:pass@192.168.43.1:10808") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val options = GmsBarcodeScannerOptions.Builder()
+                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                                    .build()
+                                GmsBarcodeScanning.getClient(scanContext, options)
+                                    .startScan()
+                                    .addOnSuccessListener { code ->
+                                        val value = code.rawValue.orEmpty().trim()
+                                        if (value.isNotEmpty()) {
+                                            link = value
+                                            // Connect straight away: scanning is the whole setup.
+                                            onConnectLink(value)
+                                        }
+                                    }
+                                    .addOnFailureListener {
+                                        Toast.makeText(
+                                            scanContext,
+                                            "Scanner unavailable: ${it.message ?: "try again"}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Scan QR")
+                        }
+                        Button(
+                            onClick = { onConnectLink(link) },
+                            enabled = link.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Connect via link")
+                        }
+                    }
+                    }
+                }
             }
         }
 
@@ -188,8 +262,8 @@ fun DashboardScreen(
 
         item {
             SectionCard(
-                title = "Traffic",
-                subtitle = if (usingTun) "TUN interface counters (all apps)" else "Proxy counters",
+                title = "Network activity",
+                subtitle = if (usingTun) "All apps through the VPN" else "Proxy traffic",
                 action = {
                     TextButton(onClick = { vm.resetTrafficStats() }) {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -202,13 +276,13 @@ fun DashboardScreen(
                     StatTile("Download", formatRate(rxBps), Modifier.weight(1f), secondary = "${formatBytes(rxBytes)} total")
                     StatTile("Upload", formatRate(txBps), Modifier.weight(1f), secondary = "${formatBytes(txBytes)} total")
                 }
-                KeyValueRow("Combined speed", formatRate(totalBps))
-                KeyValueRow("Total data", formatBytes(txBytes + rxBytes))
-                KeyValueRow("Connections", "${formatCount(snapshot.activeConns)} open, ${formatCount(snapshot.totalConns)} total")
-                KeyValueRow("Active clones", "${snapshot.active} (${snapshot.healthy} healthy)")
+                SpeedChart(samples = speedHistory)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                KeyValueRow("Connections", "${formatCount(snapshot.activeConns)} open · ${formatCount(snapshot.totalConns)} total")
+                KeyValueRow("Healthy clones", "${snapshot.healthy} of ${snapshot.active}")
                 KeyValueRow(
-                    "UDPGW",
-                    snapshot.udpgw.pinnedCloneName.ifBlank { "idle" } + ", " +
+                    "UDP gateway",
+                    snapshot.udpgw.pinnedCloneName.ifBlank { "idle" } + " · " +
                         snapshot.udpgw.health.ifBlank {
                             when {
                                 !snapshot.udpgw.enabled -> "disabled"
@@ -272,43 +346,30 @@ fun DashboardScreen(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onNavigate(Routes.CLONES) }, modifier = Modifier.weight(1f)) {
-                        Text("Manage clones")
-                    }
-                    OutlinedButton(onClick = { onNavigate(Routes.LOGS) }, modifier = Modifier.weight(1f)) {
-                        Text("Live logs")
-                    }
-                }
-            }
-        }
-
-        item {
-            SectionCard(title = "Diagnostics") {
-                Text(
-                    "Run a non-disruptive reachability test through every healthy clone and resolver.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onNavigate(Routes.DIAGNOSTICS) }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ping test")
-                    }
-                    TextButton(onClick = {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, vm.exportProfilesShareString())
-                        }
-                        runCatching {
-                            context.startActivity(Intent.createChooser(share, "Share profiles"))
-                        }
-                    }) { Text("Share profiles") }
+                OutlinedButton(onClick = { onNavigate(Routes.CLONES) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Manage clones")
                 }
             }
         }
 
         item { Spacer(Modifier.size(24.dp)) }
+    }
+}
+
+@Composable
+private fun MiniStat(label: String, value: String, modifier: Modifier = Modifier, monospace: Boolean = false) {
+    Column(modifier) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = if (monospace) FontFamily.Monospace else null,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -138,6 +139,11 @@ fun AppRoot(
                     }
                 },
                 actions = {
+                    if (route == Routes.DASHBOARD) {
+                        IconButton(onClick = { navigate(Routes.DIAGNOSTICS) }) {
+                            Icon(Icons.Filled.NetworkCheck, contentDescription = "Ping test")
+                        }
+                    }
                     if (route == Routes.DASHBOARD || route == Routes.MORE) {
                         IconButton(onClick = { navigate(Routes.LOGS) }) {
                             Icon(Icons.Filled.List, contentDescription = "Live logs")
@@ -182,9 +188,10 @@ fun AppRoot(
                     vm = vm,
                     onNavigate = navigate,
                     onToggleVpn = onToggleVpn,
+                    onConnectLink = onConnectLink,
                 )
             }
-            composable(Routes.HOTSHARE) { HotshareScreen(vm, onConnectLink) }
+            composable(Routes.HOTSHARE) { HotshareScreen(vm) }
             composable(Routes.CLONES) { ClonesScreen(vm) }
             composable(Routes.PROFILES) { ProfilesScreen(vm) }
             composable(Routes.RESOLVERS) { ResolversScreen(vm) }

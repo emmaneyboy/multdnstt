@@ -44,6 +44,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+data class SpeedSample(val rxBps: Double, val txBps: Double)
+
+const val SPEED_HISTORY_SIZE = 90
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = AppGraph.repository(application)
@@ -53,6 +57,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val vpnState = VpnController.state
     val telemetry = TelemetryManager.telemetry
     val logs = LogRepository.lines
+
+    private val _speedHistory = MutableStateFlow<List<SpeedSample>>(emptyList())
+    /** Rolling per-second download/upload samples; cleared whenever the VPN is not connected. */
+    val speedHistory: StateFlow<List<SpeedSample>> = _speedHistory.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -76,6 +84,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                if (VpnController.state.value is VpnState.Connected) {
+                    val t = telemetry.value
+                    val rx = if (t.tunRunning) t.tunRxBps else t.engine.rxBps
+                    val tx = if (t.tunRunning) t.tunTxBps else t.engine.txBps
+                    _speedHistory.value = (_speedHistory.value + SpeedSample(rx, tx)).takeLast(SPEED_HISTORY_SIZE)
+                } else if (_speedHistory.value.isNotEmpty()) {
+                    _speedHistory.value = emptyList()
+                }
+            }
+        }
         viewModelScope.launch {
             repo.ensureLoaded()
             while (isActive) {
