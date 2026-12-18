@@ -287,8 +287,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun duplicateProfile(id: String) {
         persist { s ->
             val original = s.profiles.firstOrNull { it.id == id } ?: return@persist s
-            s.copy(profiles = s.profiles + original.copy(id = newId(), name = "${original.name} copy"))
+            val used = s.profiles.map { it.name }.toSet()
+            s.copy(profiles = s.profiles + original.copy(id = newId(), name = uniqueProfileName(original.name, used)))
         }
+    }
+
+    /** "free nl copy copy" -> "free nl (copy)" / "free nl (copy 2)" instead of stacking the word "copy". */
+    private fun uniqueProfileName(name: String, used: Set<String>): String {
+        val base = name
+            .replace(Regex("(\\s*\\(copy(\\s+\\d+)?\\))+$"), "")
+            .replace(Regex("(\\s+copy)+(\\s+\\d+)?$"), "")
+            .trim()
+            .ifBlank { name }
+        var candidate = "$base (copy)"
+        var index = 2
+        while (candidate in used) {
+            candidate = "$base (copy $index)"
+            index++
+        }
+        return candidate
+    }
+
+    /** Removes the given profiles and every clone spawned from them. */
+    fun deleteProfiles(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        persist { s ->
+            val remaining = s.profiles.filterNot { it.id in ids }
+            s.copy(
+                profiles = remaining,
+                clones = s.clones.filterNot { it.profileId in ids },
+                activeProfileId = when {
+                    s.activeProfileId != null && s.activeProfileId !in ids -> s.activeProfileId
+                    else -> remaining.firstOrNull()?.id
+                },
+            )
+        }
+    }
+
+    /** Removes every profile together with all clones. */
+    fun clearProfiles() {
+        persist { s -> s.copy(profiles = emptyList(), clones = emptyList(), activeProfileId = null) }
     }
 
     fun setActiveProfile(id: String) {

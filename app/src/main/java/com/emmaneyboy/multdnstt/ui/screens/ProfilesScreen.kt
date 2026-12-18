@@ -1,5 +1,8 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AssistChip
@@ -63,6 +66,17 @@ fun ProfilesScreen(vm: MainViewModel) {
     var revealing by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showImport by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf<List<Profile>?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+    // Drop selections for profiles that no longer exist (deleted, imported over, etc.).
+    val liveIds = state.profiles.map { it.id }.toSet()
+    val selection = selectedIds.intersect(liveIds)
+    val endSelection = {
+        selecting = false
+        selectedIds = emptySet()
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -70,7 +84,7 @@ fun ProfilesScreen(vm: MainViewModel) {
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        if (!selecting || state.profiles.isEmpty()) item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -98,6 +112,65 @@ fun ProfilesScreen(vm: MainViewModel) {
             }
         }
 
+        if (state.profiles.isNotEmpty()) {
+            item {
+                if (selecting) {
+                    SectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = endSelection, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel selection")
+                            }
+                            Text(
+                                "${selection.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 4.dp),
+                            )
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (selection.size == state.profiles.size) emptySet() else liveIds
+                                },
+                            ) { Text(if (selection.size == state.profiles.size) "None" else "All") }
+                            IconButton(
+                                enabled = selection.isNotEmpty(),
+                                onClick = { exporting = state.profiles.filter { it.id in selection } },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = "Export selected")
+                            }
+                            IconButton(
+                                enabled = selection.isNotEmpty(),
+                                onClick = { confirmDeleteSelected = true },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete selected",
+                                    tint = if (selection.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${state.profiles.size} ${if (state.profiles.size == 1) "profile" else "profiles"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 4.dp),
+                        )
+                        TextButton(onClick = { selecting = true }) { Text("Select") }
+                        TextButton(onClick = { confirmClearAll = true }) {
+                            Text("Clear all", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+
         if (state.profiles.isEmpty()) {
             item {
                 SectionCard {
@@ -113,13 +186,31 @@ fun ProfilesScreen(vm: MainViewModel) {
         } else {
             items(state.profiles, key = { it.id }) { profile ->
                 val revealed = profile.id in revealing
+                val isSelected = profile.id in selection
                 Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = selecting) {
+                            selectedIds = if (isSelected) selection - profile.id else selection + profile.id
+                        },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(
+                        if (isSelected) 2.dp else 1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (selecting) {
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = {
+                                        selectedIds = if (isSelected) selection - profile.id else selection + profile.id
+                                    },
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(profile.name, style = MaterialTheme.typography.titleSmall)
@@ -139,10 +230,14 @@ fun ProfilesScreen(vm: MainViewModel) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            TextButton(
-                                onClick = { revealing = if (revealed) revealing - profile.id else revealing + profile.id },
-                            ) { Text(if (revealed) "Hide" else "Reveal") }
+                            if (!selecting) {
+                                TextButton(
+                                    onClick = { revealing = if (revealed) revealing - profile.id else revealing + profile.id },
+                                ) { Text(if (revealed) "Hide" else "Reveal") }
+                            }
                         }
+
+                        if (!selecting) {
 
                         SecretRow("Public key", profile.publicKey, revealed) {
                             revealing = if (revealed) revealing - profile.id else revealing + profile.id
@@ -222,6 +317,7 @@ fun ProfilesScreen(vm: MainViewModel) {
                                 )
                             }
                         }
+                        }
                     }
                 }
             }
@@ -271,6 +367,34 @@ fun ProfilesScreen(vm: MainViewModel) {
                 revealing = revealing - profile.id
             },
             onDismiss = { deleting = null },
+        )
+    }
+    if (confirmDeleteSelected) {
+        val affected = state.clones.count { it.profileId in selection }
+        ConfirmDialog(
+            title = "Delete ${selection.size} ${if (selection.size == 1) "profile" else "profiles"}?",
+            text = "The selected profiles and the $affected ${if (affected == 1) "clone" else "clones"} spawned from them will be removed. This cannot be undone.",
+            confirmLabel = "Delete",
+            onConfirm = {
+                vm.deleteProfiles(selection)
+                revealing = revealing - selection
+                endSelection()
+            },
+            onDismiss = { confirmDeleteSelected = false },
+        )
+    }
+    if (confirmClearAll) {
+        ConfirmDialog(
+            title = "Clear all profiles?",
+            text = "All ${state.profiles.size} profiles and all ${state.clones.size} clones will be removed. " +
+                "Export first if you want a backup. This cannot be undone.",
+            confirmLabel = "Clear all",
+            onConfirm = {
+                vm.clearProfiles()
+                revealing = emptySet()
+                endSelection()
+            },
+            onDismiss = { confirmClearAll = false },
         )
     }
     if (showImport) {
