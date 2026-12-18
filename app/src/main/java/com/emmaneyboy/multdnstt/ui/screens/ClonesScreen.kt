@@ -1,5 +1,8 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,22 +84,15 @@ fun ClonesScreen(vm: MainViewModel) {
             SectionCard(
                 title = "Fault-isolated clones",
                 subtitle = "Every clone has its own transport, health state and backoff.",
-                action = {
-                    Row {
-                        listOf(1, 3, 5).forEach { count ->
-                            TextButton(onClick = { vm.addClonesFromActive(count) }) { Text("+$count") }
-                        }
-                    }
-                },
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    Button(
                         onClick = { showAdd = true },
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Spawn clones")
+                        Text("Spawn clones", maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { vm.runPing(state.settings.keepAliveTarget) },
@@ -104,18 +100,35 @@ fun ClonesScreen(vm: MainViewModel) {
                     ) {
                         Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Ping all")
+                        Text("Ping all", maxLines = 1)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = state.clones.isNotEmpty(),
-                        onClick = { clearing = true },
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Quick add",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Clear / delete clones")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(1, 3, 5).forEach { count ->
+                            AssistChip(
+                                onClick = { vm.addClonesFromActive(count) },
+                                label = { Text("+$count") },
+                            )
+                        }
+                        IconButton(
+                            enabled = state.clones.isNotEmpty(),
+                            onClick = { clearing = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteSweep,
+                                contentDescription = "Clear / delete clones",
+                                tint = if (state.clones.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -228,8 +241,9 @@ private fun CloneCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(spec.name, style = MaterialTheme.typography.titleSmall)
@@ -304,47 +318,45 @@ private fun CloneCard(
                 )
             }
 
-            HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onEdit) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${spec.resolverIds.size} ${if (spec.resolverIds.size == 1) "resolver" else "resolvers"} in pool",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                 }
-                TextButton(onClick = onDuplicate) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Duplicate")
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate", modifier = Modifier.size(20.dp))
                 }
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Delete")
+                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Delete",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onShuffleResolver) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onShuffleResolver, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Shuffle resolver")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Shuffle resolver", maxLines = 1)
                 }
-                TextButton(onClick = onRecover) {
+                OutlinedButton(onClick = onRecover, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Recover")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Recover", maxLines = 1)
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "${spec.resolverIds.size} resolver(s) in pool",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
 }
 
-/** Confirms clearing every clone, or only the clones of one profile. */
 @Composable
 private fun ClearClonesDialog(
     clones: List<CloneSpec>,

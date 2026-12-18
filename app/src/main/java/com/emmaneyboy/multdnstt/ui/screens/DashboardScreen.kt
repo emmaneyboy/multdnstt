@@ -108,10 +108,10 @@ fun DashboardScreen(
         else -> "Disconnected"
     }
     val statusSubtitle = when (val value = vpnState) {
-        is VpnState.Connected -> "Up for ${formatDuration(now - value.since)} · ${value.cloneCount} clone(s)"
+        is VpnState.Connected -> "Up for ${formatDuration(now - value.since)} · ${value.cloneCount} ${if (value.cloneCount == 1) "clone" else "clones"}"
         VpnState.Connecting -> "Establishing transports and pinning UDP"
         is VpnState.Error -> value.message
-        else -> "${state.profiles.size} profile(s) · ${state.clones.count { it.enabled }} enabled clone(s)"
+        else -> "${state.profiles.size} ${if (state.profiles.size == 1) "profile" else "profiles"} · ${state.clones.count { it.enabled }} enabled"
     }
 
     LazyColumn(
@@ -193,10 +193,9 @@ fun DashboardScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            strategy.description,
+                            "Choose how new connections are spread across clones",
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Box {

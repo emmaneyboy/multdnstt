@@ -119,7 +119,7 @@ fun CollapsibleCard(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleMedium)
-                    if (subtitle != null) {
+                    if (subtitle != null && expanded) {
                         Text(
                             subtitle,
                             style = MaterialTheme.typography.bodySmall,

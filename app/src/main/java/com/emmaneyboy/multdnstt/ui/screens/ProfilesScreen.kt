@@ -1,10 +1,17 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,37 +71,30 @@ fun ProfilesScreen(vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(
-                title = "Profiles",
-                subtitle = "Templates for dnstt domain, public key and SSH credentials.",
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New profile")
-                    }
-                    OutlinedButton(onClick = { showImport = true }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import")
-                    }
-                    OutlinedButton(
-                        enabled = state.profiles.isNotEmpty(),
-                        onClick = { exporting = state.profiles },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export")
-                    }
+                Button(
+                    onClick = { creating = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New profile", maxLines = 1)
                 }
-                Text(
-                    "Exports contain profile details only (no clones, resolvers or settings). " +
-                        "Secrets stay on device until you share an export, so treat it as sensitive.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                OutlinedIconButton(onClick = { showImport = true }) {
+                    Icon(Icons.Filled.Upload, contentDescription = "Import profiles")
+                }
+                OutlinedIconButton(
+                    enabled = state.profiles.isNotEmpty(),
+                    onClick = { exporting = state.profiles },
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = "Export all profiles")
+                }
             }
         }
 
@@ -116,8 +116,9 @@ fun ProfilesScreen(vm: MainViewModel) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -177,42 +178,61 @@ fun ProfilesScreen(vm: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { vm.setActiveProfile(profile.id) }) {
-                                Text("Activate")
-                            }
-                            Text("spawn", style = MaterialTheme.typography.labelSmall)
-                            listOf(1, 3, 5).forEach { count ->
-                                TextButton(onClick = { vm.addClones(profile.id, count) }) { Text("+$count") }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { editing = profile }) {
-                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Edit")
+                            Text(
+                                "Spawn clones",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(1, 3, 5).forEach { count ->
+                                    AssistChip(
+                                        onClick = { vm.addClones(profile.id, count) },
+                                        label = { Text("+$count") },
+                                    )
+                                }
                             }
                         }
-                        Row {
-                            TextButton(onClick = { vm.duplicateProfile(profile.id) }) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Duplicate")
-                            }
-                            TextButton(onClick = { exporting = listOf(profile) }) {
-                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Export")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val isActive = state.activeProfileId == profile.id
+                            FilledTonalButton(
+                                enabled = !isActive,
+                                onClick = { vm.setActiveProfile(profile.id) },
+                            ) {
+                                Text(if (isActive) "Active" else "Activate")
                             }
                             Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { deleting = profile }) {
-                                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Delete")
+                            IconButton(onClick = { editing = profile }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { vm.duplicateProfile(profile.id) }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { exporting = listOf(profile) }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Share, contentDescription = "Export", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { deleting = profile }, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }
                 }
+            }
+            item {
+                Text(
+                    "Exports contain profile details only (no clones, resolvers or settings). " +
+                        "Secrets stay on device until you share an export, so treat it as sensitive.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
 
