@@ -39,7 +39,7 @@ import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
 import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.NumberField
-import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.CollapsibleCard
 import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
 import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.util.BatteryOptimization
@@ -95,7 +95,7 @@ fun SettingsScreen(vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "Appearance") {
+            CollapsibleCard(title = "Appearance", initiallyExpanded = true) {
                 Text("Theme", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
                     options = ThemeMode.entries.map { it.wire to it.label },
@@ -106,7 +106,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(
+            CollapsibleCard(
                 title = "DNS tunnel",
                 subtitle = "DNS1/DNS2 are used for apps routed through the VPN when mapped DNS is off.",
             ) {
@@ -145,7 +145,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(title = "Load balancing", subtitle = "Applies live without restarting unchanged clones.") {
+            CollapsibleCard(title = "Load balancing", subtitle = "Applies live without restarting unchanged clones.") {
                 Text("Strategy", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
                     options = Strategy.entries.map { it.wire to it.label },
@@ -172,7 +172,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(title = "Tunnel", subtitle = "Changes are reconciled on Apply.") {
+            CollapsibleCard(title = "Tunnel", subtitle = "Changes are reconciled on Apply.") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField("MTU", draft.mtu, { draft = draft.copy(mtu = it) }, Modifier.weight(1f))
                     NumberField("SOCKS port", draft.socksPort, { draft = draft.copy(socksPort = it) }, Modifier.weight(1f))
@@ -255,7 +255,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(
+            CollapsibleCard(
                 title = "Transport & performance",
                 subtitle = "Slow-DNS tuning and presets. Applied when clones reconnect; most transport changes recycle them on Apply.",
             ) {
@@ -385,7 +385,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(title = "Battery & resilience") {
+            CollapsibleCard(title = "Battery & resilience") {
                 LabeledSwitch(
                     title = "Automatic reconnect",
                     subtitle = "Reconnect degraded clones after network transitions",
@@ -424,7 +424,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(title = "Maintenance") {
+            CollapsibleCard(title = "Maintenance") {
                 Button(onClick = { showRestore = true }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -439,7 +439,7 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         item {
-            SectionCard(title = "About") {
+            CollapsibleCard(title = "About") {
                 KeyValueRow("App version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                 KeyValueRow("Go core", BuildConfig.GO_CORE_VERSION)
                 KeyValueRow("Package", BuildConfig.APPLICATION_ID)

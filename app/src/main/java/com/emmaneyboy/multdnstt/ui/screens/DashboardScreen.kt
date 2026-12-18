@@ -1,6 +1,15 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,6 +92,14 @@ fun DashboardScreen(
     val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
     val speedHistory by vm.speedHistory.collectAsStateWithLifecycle()
     val connected = vpnState is VpnState.Connected
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(connected) {
+        while (connected) {
+            now = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    var strategyMenu by remember { mutableStateOf(false) }
 
     val statusTitle = when (vpnState) {
         is VpnState.Connected -> "Connected"
@@ -91,7 +108,7 @@ fun DashboardScreen(
         else -> "Disconnected"
     }
     val statusSubtitle = when (val value = vpnState) {
-        is VpnState.Connected -> "Up for ${formatDuration(System.currentTimeMillis() - value.since)} · ${value.cloneCount} clone(s)"
+        is VpnState.Connected -> "Up for ${formatDuration(now - value.since)} · ${value.cloneCount} clone(s)"
         VpnState.Connecting -> "Establishing transports and pinning UDP"
         is VpnState.Error -> value.message
         else -> "${state.profiles.size} profile(s) · ${state.clones.count { it.enabled }} enabled clone(s)"
@@ -137,6 +154,13 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    if (connected) {
+                        Text(
+                            "Data used  ↓ ${formatBytes(rxBytes)}  ·  ↑ ${formatBytes(txBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
 
                 if (vpnState is VpnState.Connecting) {
@@ -160,18 +184,54 @@ fun DashboardScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                val strategy = Strategy.fromWire(state.settings.strategy)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Load balancing",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            strategy.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box {
+                        OutlinedButton(onClick = { strategyMenu = true }) {
+                            Text(strategy.label.substringBefore(" ("), maxLines = 1)
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                        }
+                        DropdownMenu(expanded = strategyMenu, onDismissRequest = { strategyMenu = false }) {
+                            Strategy.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    leadingIcon = {
+                                        if (option == strategy) Icon(Icons.Filled.Check, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        strategyMenu = false
+                                        vm.setStrategy(option)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MiniStat("Strategy", Strategy.fromWire(state.settings.strategy).label, Modifier.weight(1f))
                     MiniStat(
                         "SOCKS",
                         snapshot.socksAddr.ifBlank { "127.0.0.1:${state.settings.socksPort}" },
-                        Modifier.weight(1.3f),
+                        Modifier.weight(1f),
                         monospace = true,
                     )
-                    MiniStat("MTU", state.settings.mtu.toString(), Modifier.weight(0.7f))
+                    MiniStat("MTU", state.settings.mtu.toString(), Modifier.weight(1f))
                 }
             }
         }
