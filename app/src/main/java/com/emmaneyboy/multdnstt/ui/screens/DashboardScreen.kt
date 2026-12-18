@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -27,18 +26,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,14 +47,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.emmaneyboy.multdnstt.data.model.SplitMode
-import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
-import com.emmaneyboy.multdnstt.ui.components.StatTile
+import com.emmaneyboy.multdnstt.ui.components.TrafficCard
 import com.emmaneyboy.multdnstt.ui.navigation.Routes
-import com.emmaneyboy.multdnstt.util.BatteryOptimization
 import com.emmaneyboy.multdnstt.util.formatBytes
 import com.emmaneyboy.multdnstt.util.formatCount
 import com.emmaneyboy.multdnstt.util.formatDuration
@@ -83,7 +76,7 @@ fun DashboardScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val trafficHistory by vm.trafficHistory.collectAsStateWithLifecycle()
 
     val snapshot = telemetry.engine
     val usingTun = telemetry.tunRunning
@@ -93,8 +86,6 @@ fun DashboardScreen(
     val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
     val connected = vpnState is VpnState.Connected
     val connecting = vpnState is VpnState.Connecting
-    val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
-    val mode = SplitMode.fromWire(state.settings.splitMode)
 
     val statusTitle = when (vpnState) {
         is VpnState.Connected -> "Connected"
@@ -151,25 +142,14 @@ fun DashboardScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                FilledTonalButton(onClick = { onNavigate(Routes.SPLIT) }) { Text(mode.label) }
-                Text(
-                    text = "${Strategy.fromWire(state.settings.strategy).label} · MTU ${state.settings.mtu}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatTile("Upload", formatRate(txBps), Modifier.weight(1f), secondary = formatBytes(txBytes))
-                StatTile("Download", formatRate(rxBps), Modifier.weight(1f), secondary = formatBytes(rxBytes))
-            }
+            TrafficCard(
+                samples = trafficHistory,
+                downloadBps = rxBps,
+                uploadBps = txBps,
+                totalsText = "Total ${formatBytes(txBytes + rxBytes)} · " +
+                    "${formatCount(snapshot.totalConns)} connections · ${formatCount(snapshot.activeConns)} open",
+                onReset = { vm.resetTrafficStats() },
+            )
         }
 
         item {
@@ -183,22 +163,6 @@ fun DashboardScreen(
                     HorizontalDivider(Modifier.padding(horizontal = 14.dp))
                     HealthRow(udpDot, "UDP gateway", udpHealth, null)
                 }
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Total ${formatBytes(txBytes + rxBytes)} · ${formatCount(snapshot.totalConns)} connections · " +
-                        "${formatCount(snapshot.activeConns)} open",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { vm.resetTrafficStats() }) { Text("Reset") }
             }
         }
 
@@ -254,34 +218,6 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Connect via link")
-                    }
-                }
-            }
-        }
-
-        if (!batteryIgnored) {
-            item {
-                SectionCard(title = "Battery optimization") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.BatteryChargingFull, contentDescription = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Android may freeze the tunnel in the background. Allow multdnstt to ignore battery optimization.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val intent = BatteryOptimization.requestIgnoreIntent(context)
-                            runCatching { context.startActivity(intent) }
-                                .onFailure {
-                                    runCatching {
-                                        context.startActivity(BatteryOptimization.settingsIntent())
-                                    }
-                                }
-                        }) { Text("Fix now") }
-                        OutlinedButton(onClick = { onNavigate(Routes.SETTINGS) }) { Text("Details") }
                     }
                 }
             }

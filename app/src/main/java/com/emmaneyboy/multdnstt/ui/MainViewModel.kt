@@ -52,6 +52,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<AppState> = repo.state
     val vpnState = VpnController.state
     val telemetry = TelemetryManager.telemetry
+    val trafficHistory = TelemetryManager.history
     val logs = LogRepository.lines
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 12)

@@ -186,7 +186,7 @@ fun AppRoot(
             composable(Routes.MORE) { MoreScreen(vm = vm, onNavigate = navigate) }
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
-            composable(Routes.SETTINGS) { SettingsScreen(vm, onOpenLogs = { navigate(Routes.LOGS) }) }
+            composable(Routes.SETTINGS) { SettingsScreen(vm) }
             composable(Routes.LOGS) { LogsScreen() }
         }
     }

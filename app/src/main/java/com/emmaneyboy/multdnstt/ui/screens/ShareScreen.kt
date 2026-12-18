@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
+import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
@@ -56,6 +59,13 @@ fun ShareScreen(vm: MainViewModel) {
     val snapshot = telemetry.engine
     val connected = vpnState is VpnState.Connected
     val share = state.settings.share
+
+    // Options are edited as a draft and applied together. The on/off switch above acts
+    // immediately, so it is excluded from the draft and from the dirty check.
+    var draft by remember(share.httpEnabled, share.authMode, share.username, share.password) {
+        mutableStateOf(share)
+    }
+    val dirty = draft.copy(enabled = share.enabled) != share
 
     LazyColumn(
         modifier = Modifier
@@ -165,6 +175,45 @@ fun ShareScreen(vm: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Sharing options",
+                subtitle = "Port ${state.settings.socksPort}. SOCKS5 and HTTP share the same port and credentials.",
+            ) {
+                LabeledSwitch(
+                    title = "Also share HTTP proxy",
+                    subtitle = "Accepts http:// clients and HTTPS CONNECT. UDP relay stays SOCKS5-only.",
+                    checked = draft.httpEnabled,
+                    onCheckedChange = { draft = draft.copy(httpEnabled = it) },
+                )
+                Text("Authentication", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = listOf("none" to "No auth", "userpass" to "Username & password"),
+                    selected = draft.authMode,
+                    onSelect = { draft = draft.copy(authMode = it) },
+                )
+                if (draft.authMode == "userpass") {
+                    LabeledField("Username", draft.username, { draft = draft.copy(username = it) })
+                    LabeledField("Password", draft.password, { draft = draft.copy(password = it) }, isSecret = true)
+                }
+                Text(
+                    "Anyone with the link can use the tunnel, so turn authentication on for untrusted networks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = dirty,
+                        onClick = { vm.applyShareSettings(draft.copy(enabled = share.enabled)) },
+                    ) { Text("Apply") }
+                    OutlinedButton(
+                        enabled = dirty,
+                        onClick = { draft = share },
+                    ) { Text("Discard") }
+                }
             }
         }
 

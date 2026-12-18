@@ -16,11 +16,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** One point of the Home traffic chart (bytes per second). */
+data class TrafficSample(val at: Long, val txBps: Double, val rxBps: Double)
+
 /**
  * Throttled telemetry pump (800 ms). Drains Go logs, polls the engine snapshot
  * and hev TUN counters, and derives throughput. No UI work happens here.
  */
 object TelemetryManager {
+
+    /** Samples kept for the Home chart (about a minute at the 800 ms cadence). */
+    const val HISTORY_MAX = 60
 
     private const val INTERVAL_MS = 800L
 
@@ -28,6 +34,11 @@ object TelemetryManager {
     val telemetry: StateFlow<Telemetry> = _telemetry.asStateFlow()
 
     private var job: Job? = null
+
+    private val _history = MutableStateFlow<List<TrafficSample>>(emptyList())
+
+    /** Recent upload/download speed, newest last, for the Home chart. Empty while disconnected. */
+    val history: StateFlow<List<TrafficSample>> = _history.asStateFlow()
 
     /** Byte baselines so the UI can reset cumulative TUN counters. */
     @Volatile
@@ -93,6 +104,15 @@ object TelemetryManager {
                 baseRx = 0L
             }
 
+            if (stats.running || snapshot != null) {
+                val chartTx = if (stats.running) txBps else snapshot?.txBps ?: 0.0
+                val chartRx = if (stats.running) rxBps else snapshot?.rxBps ?: 0.0
+                _history.value = (_history.value + TrafficSample(System.currentTimeMillis(), chartTx, chartRx))
+                    .takeLast(HISTORY_MAX)
+            } else if (_history.value.isNotEmpty()) {
+                _history.value = emptyList()
+            }
+
             _telemetry.value = Telemetry(
                 engine = snapshot ?: EngineSnapshot(),
                 tunTxBytes = (stats.txBytes - baseTx).coerceAtLeast(0L),
@@ -104,7 +124,7 @@ object TelemetryManager {
                 tunRunning = stats.running,
                 updatedAt = System.currentTimeMillis(),
             )
-            delay(if (EngineHolder.current() != null) INTERVAL_MS else 2000L)
+            delay(if (EngineHolder.current() != null || stats.running) INTERVAL_MS else 2000L)
         }
     }
 }
