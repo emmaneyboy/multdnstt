@@ -1,5 +1,12 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,6 +52,7 @@ import com.emmaneyboy.multdnstt.ui.dialogs.ResolverDialog
 import com.emmaneyboy.multdnstt.util.formatRtt
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResolversScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -67,40 +75,43 @@ fun ResolversScreen(vm: MainViewModel) {
         item {
             SectionCard(
                 title = "Reusable resolver list",
-                subtitle = "Assign any number of resolvers to a clone. DoH, DoT and plain UDP are supported.",
-                action = {
-                    Row {
-                        TextButton(
-                            enabled = !probing && telemetry.engine.running,
-                            onClick = { vm.reprobeResolvers() },
-                        ) { Text(if (probing) "Probing…" else "Re-probe") }
-                        TextButton(onClick = { creating = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add")
-                        }
-                    }
-                },
+                subtitle = "DoH, DoT and plain UDP. Assign any number of resolvers to a clone.",
             ) {
-                val presets = vm.availablePresets()
-                if (presets.isNotEmpty()) {
-                    Text("Quick presets", style = MaterialTheme.typography.labelLarge)
-                    presets.chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { preset ->
-                                OutlinedButton(
-                                    onClick = { vm.addPresets(listOf(preset)) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(preset.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { creating = true }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add resolver", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        enabled = !probing && telemetry.engine.running,
+                        onClick = { vm.reprobeResolvers() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (probing) "Probing…" else "Re-probe", maxLines = 1)
                     }
                 }
-                Button(onClick = { creating = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add custom resolver")
+                val presets = vm.availablePresets()
+                if (presets.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        "Quick add",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        presets.forEach { preset ->
+                            AssistChip(
+                                onClick = { vm.addPresets(listOf(preset)) },
+                                label = { Text(preset.name, maxLines = 1) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -122,8 +133,9 @@ fun ResolversScreen(vm: MainViewModel) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(resolver.name, style = MaterialTheme.typography.titleSmall)
@@ -157,7 +169,7 @@ fun ResolversScreen(vm: MainViewModel) {
                             }
                             Text(
                                 "fail ${health.failures} · timeouts ${health.timeouts} · soft ${health.softFailures} · " +
-                                    "streak ${health.consecutiveFailures} · used by ${health.activeClones} clone(s)",
+                                    "streak ${health.consecutiveFailures}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -179,17 +191,28 @@ fun ResolversScreen(vm: MainViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row {
-                            TextButton(onClick = { editing = resolver }) {
-                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Edit")
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (health != null) {
+                                    "Used by ${health.activeClones} ${if (health.activeClones == 1) "clone" else "clones"}"
+                                } else {
+                                    ""
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { editing = resolver }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                             }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { deleting = resolver }) {
-                                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Delete")
+                            IconButton(onClick = { deleting = resolver }, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }

@@ -1,5 +1,12 @@
 package com.emmaneyboy.multdnstt.ui.dialogs
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +72,48 @@ private fun DialogColumn(content: @Composable () -> Unit) {
 }
 
 @Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+}
+
+@Composable
+private fun ProfileDropdown(
+    profiles: List<Profile>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val selected = profiles.firstOrNull { it.id == selectedId }
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                selected?.let { it.name.ifBlank { it.domain } } ?: "Select a profile",
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            profiles.forEach { profile ->
+                DropdownMenuItem(
+                    text = { Text(profile.name.ifBlank { profile.domain }) },
+                    onClick = {
+                        open = false
+                        onSelect(profile.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ProfileDialog(
     initial: Profile?,
     resolvers: List<ResolverEntry>,
@@ -89,6 +138,7 @@ fun ProfileDialog(
         title = { Text(if (initial == null) "New profile" else "Edit profile") },
         text = {
             DialogColumn {
+                SectionLabel("Tunnel")
                 LabeledField("Profile name", name, { name = it }, placeholder = "Amsterdam A")
                 LabeledField(
                     "dnstt tunnel domain",
@@ -104,11 +154,13 @@ fun ProfileDialog(
                     placeholder = "64 hex characters",
                     supportingText = "The server's server.pub value",
                 )
-                HorizontalDivider()
-                Text("SSH transport", style = MaterialTheme.typography.labelLarge)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SectionLabel("SSH transport")
                 LabeledField("SSH host (server side)", sshHost, { sshHost = it }, placeholder = "127.0.0.1")
-                NumberField("SSH port", sshPort, { sshPort = it })
-                LabeledField("SSH user", sshUser, { sshUser = it }, placeholder = "root")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LabeledField("SSH user", sshUser, { sshUser = it }, modifier = Modifier.weight(1.4f), placeholder = "root")
+                    NumberField("Port", sshPort, { sshPort = it }, modifier = Modifier.weight(1f))
+                }
                 LabeledField("SSH password", sshPassword, { sshPassword = it }, isSecret = true)
                 LabeledField(
                     "SSH private key (PEM/OpenSSH)",
@@ -117,7 +169,8 @@ fun ProfileDialog(
                     singleLine = false,
                     supportingText = "Optional; used instead of / in addition to the password",
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SectionLabel("Optional")
                 LabeledField(
                     "Keep-alive target override",
                     keepAlive,
@@ -126,7 +179,8 @@ fun ProfileDialog(
                     supportingText = "Leave empty to use the global keep-alive target",
                 )
                 LabeledField("Notes", notes, { notes = it }, singleLine = false)
-                Text("Default resolvers for clones", style = MaterialTheme.typography.labelLarge)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SectionLabel("Default resolvers for clones")
                 ResolverChips(
                     resolvers = resolvers,
                     selectedIds = resolverIds,
@@ -180,12 +234,16 @@ fun ResolverDialog(
         text = {
             DialogColumn {
                 LabeledField("Name", name, { name = it }, placeholder = "Cloudflare")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("Protocol")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf("udp" to "UDP", "dot" to "DoT", "doh" to "DoH").forEach { (value, label) ->
                         FilterChip(
                             selected = type == value,
                             onClick = { type = value },
-                            label = { Text(label) },
+                            modifier = Modifier.weight(1f),
+                            label = {
+                                Text(label, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                            },
                         )
                     }
                 }
@@ -241,6 +299,7 @@ fun CloneDialog(
     var weight by remember(initial.id) { mutableStateOf(initial.weight) }
     var resolverIds by remember(initial.id) { mutableStateOf(initial.resolverIds) }
     var overrides by remember(initial.id) { mutableStateOf(initial.overrides) }
+    var showOverrides by remember(initial.id) { mutableStateOf(!initial.overrides.isEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -248,21 +307,8 @@ fun CloneDialog(
         text = {
             DialogColumn {
                 LabeledField("Clone name", name, { name = it })
-                Text("Parent profile", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    profiles.forEach { profile ->
-                        FilterChip(
-                            selected = profile.id == profileId,
-                            onClick = { profileId = profile.id },
-                            label = { Text(profile.name) },
-                        )
-                    }
-                }
+                SectionLabel("Parent profile")
+                ProfileDropdown(profiles, profileId) { profileId = it }
                 LabeledSwitch("Enabled", "Disabled clones stay configured but idle", enabled, { enabled = it })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
@@ -278,7 +324,7 @@ fun CloneDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Text("Assigned resolvers", style = MaterialTheme.typography.labelLarge)
+                SectionLabel("Assigned resolvers")
                 ResolverChips(
                     resolvers = resolvers,
                     selectedIds = resolverIds,
@@ -286,8 +332,11 @@ fun CloneDialog(
                         resolverIds = if (id in resolverIds) resolverIds - id else resolverIds + id
                     },
                 )
-                HorizontalDivider()
-                Text("Overrides", style = MaterialTheme.typography.labelLarge)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                TextButton(onClick = { showOverrides = !showOverrides }) {
+                    Text(if (showOverrides) "Hide overrides" else "Show overrides (advanced)")
+                }
+                if (showOverrides) {
                 LabeledField("Domain override", overrides.domain, { overrides = overrides.copy(domain = it) })
                 LabeledField("Public key override", overrides.publicKey, { overrides = overrides.copy(publicKey = it) })
                 LabeledField("SSH host override", overrides.sshHost, { overrides = overrides.copy(sshHost = it) })
@@ -301,6 +350,7 @@ fun CloneDialog(
                 LabeledField("Keep-alive target override", overrides.keepAliveTarget, {
                     overrides = overrides.copy(keepAliveTarget = it)
                 })
+                }
             }
         },
         confirmButton = {
@@ -340,21 +390,27 @@ fun AddCloneDialog(
         title = { Text("Spawn clones") },
         text = {
             DialogColumn {
-                Text("Source profile", style = MaterialTheme.typography.labelLarge)
-                profiles.forEach { profile ->
-                    FilterChip(
-                        selected = profile.id == profileId,
-                        onClick = { profileId = profile.id },
-                        label = { Text(profile.name.ifBlank { profile.domain }) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                SectionLabel("Source profile")
+                ProfileDropdown(profiles, profileId) { profileId = it }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Clone count", modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("Clone count", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Up to 20 at once",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     IconButton(onClick = { count = (count - 1).coerceAtLeast(1) }) {
                         Icon(Icons.Filled.Remove, contentDescription = "Decrease")
                     }
-                    Text(count.toString(), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        count.toString(),
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(32.dp),
+                    )
                     IconButton(onClick = { count = (count + 1).coerceAtMost(20) }) {
                         Icon(Icons.Filled.Add, contentDescription = "Increase")
                     }

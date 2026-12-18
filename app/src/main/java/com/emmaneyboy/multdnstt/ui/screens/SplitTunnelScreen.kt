@@ -1,5 +1,8 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,12 +74,24 @@ fun SplitTunnelScreen(vm: MainViewModel) {
     ) {
         item {
             SectionCard(title = "Mode", subtitle = "Applies on the next connection or reconnect.") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     SplitMode.entries.forEach { option ->
                         FilterChip(
                             selected = mode == option,
                             onClick = { vm.setSplitMode(option) },
-                            label = { Text(option.label) },
+                            modifier = Modifier.weight(1f),
+                            label = {
+                                Text(
+                                    when (option) {
+                                        SplitMode.ALL -> "All apps"
+                                        SplitMode.BYPASS -> "Bypass"
+                                        SplitMode.ONLY -> "Only"
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                )
+                            },
                         )
                     }
                 }
@@ -91,7 +106,7 @@ fun SplitTunnelScreen(vm: MainViewModel) {
                 )
                 if (mode != SplitMode.ALL) {
                     Text(
-                        "${selected.size} app(s) selected",
+                        "${selected.size} ${if (selected.size == 1) "app" else "apps"} selected",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -99,6 +114,19 @@ fun SplitTunnelScreen(vm: MainViewModel) {
             }
         }
 
+        if (mode == SplitMode.ALL) {
+            item {
+                Text(
+                    "Choose Bypass or Only to pick individual apps.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                )
+            }
+        } else {
         item {
             OutlinedTextField(
                 value = query,
@@ -117,17 +145,16 @@ fun SplitTunnelScreen(vm: MainViewModel) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${filtered.size} app(s)",
+                    "${filtered.size} ${if (filtered.size == 1) "app" else "apps"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    enabled = mode != SplitMode.ALL && filtered.isNotEmpty(),
+                    enabled = filtered.isNotEmpty(),
                     onClick = { vm.setSplitSelection(filtered.map { it.packageName }, true) },
                 ) { Text("Select all") }
                 TextButton(
-                    enabled = mode != SplitMode.ALL,
                     onClick = { vm.setSplitSelection(filtered.map { it.packageName }, false) },
                 ) { Text("Clear") }
             }
@@ -150,11 +177,12 @@ fun SplitTunnelScreen(vm: MainViewModel) {
             AppRow(
                 app = app,
                 checked = app.packageName in selected,
-                enabled = mode != SplitMode.ALL,
+                enabled = true,
                 onToggle = { checked ->
                     vm.setSplitSelection(listOf(app.packageName), checked)
                 },
             )
+        }
         }
 
         item {
@@ -181,7 +209,7 @@ private fun AppRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onToggle(!checked) }
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(
@@ -196,7 +224,13 @@ private fun AppRow(
                 app.packageName + if (app.system) " · system" else "",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 52.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    )
 }
