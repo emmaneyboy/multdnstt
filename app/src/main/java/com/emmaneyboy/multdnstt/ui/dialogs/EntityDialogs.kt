@@ -1,5 +1,10 @@
 package com.emmaneyboy.multdnstt.ui.dialogs
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.DropdownMenu
@@ -89,28 +94,106 @@ private fun ProfileDropdown(
 ) {
     var open by remember { mutableStateOf(false) }
     val selected = profiles.firstOrNull { it.id == selectedId }
-    Box {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                selected?.let { it.name.ifBlank { it.domain } } ?: "Select a profile",
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            profiles.forEach { profile ->
-                DropdownMenuItem(
-                    text = { Text(profile.name.ifBlank { profile.domain }) },
-                    onClick = {
-                        open = false
-                        onSelect(profile.id)
-                    },
-                )
-            }
-        }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            selected?.let { it.name.ifBlank { it.domain } } ?: "Select a profile",
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
     }
+    if (open) {
+        ProfilePickerDialog(
+            profiles = profiles,
+            selectedId = selectedId,
+            onDismiss = { open = false },
+            onSelect = {
+                open = false
+                onSelect(it)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProfilePickerDialog(
+    profiles: List<Profile>,
+    selectedId: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, profiles) {
+        val q = query.trim()
+        if (q.isEmpty()) profiles else profiles.filter { it.name.contains(q, true) || it.domain.contains(q, true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose profile") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (profiles.size > 6) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Search ${profiles.size} profiles") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    )
+                }
+                if (filtered.isEmpty()) {
+                    Text(
+                        "No matching profiles",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                        items(filtered, key = { it.id }) { profile ->
+                            val isSelected = profile.id == selectedId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(profile.id) }
+                                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        profile.name.ifBlank { profile.domain },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        profile.domain,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

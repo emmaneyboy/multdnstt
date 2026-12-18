@@ -1,5 +1,7 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.AssistChip
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -358,11 +360,7 @@ fun DashboardScreen(
                 title = "Clones",
                 subtitle = "${clones.count { it.enabled }} enabled · ${clones.count { it.state == "healthy" }} healthy",
                 action = {
-                    Row {
-                        listOf(1, 3, 5).forEach { count ->
-                            TextButton(onClick = { vm.addClonesFromActive(count) }) { Text("+$count") }
-                        }
-                    }
+                    TextButton(onClick = { onNavigate(Routes.CLONES) }) { Text("Manage") }
                 },
             ) {
                 if (clones.isEmpty()) {
@@ -372,41 +370,74 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
+                    val sorted = clones.sortedBy { it.name }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 288.dp)
+                            .heightIn(max = 320.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        clones.sortedBy { it.name }.forEach { clone ->
+                        sorted.forEachIndexed { index, clone ->
+                            val dot = when {
+                                clone.state == "healthy" -> MaterialTheme.colorScheme.primary
+                                clone.state.contains("fail", true) || clone.state.contains("error", true) ||
+                                    clone.state.contains("down", true) -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.tertiary
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                StateChip(clone.state)
+                                Box(Modifier.size(10.dp).background(dot, CircleShape))
                                 Column(Modifier.weight(1f)) {
-                                    Text(clone.name, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}" +
-                                            (if (clone.resolverState.isNotBlank()) " · ${clone.resolverState}" else "") +
-                                            " · score ${clone.score}",
+                                        clone.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(formatBytes(clone.totalBytes), style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        formatRate(clone.txBps + clone.rxBps),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Text(
-                                    formatBytes(clone.totalBytes) + " · " + formatRate(clone.txBps + clone.rxBps),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            }
+                            if (index < sorted.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                             }
                         }
                     }
                 }
-                OutlinedButton(onClick = { onNavigate(Routes.CLONES) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Manage clones")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Quick add",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 3, 5).forEach { count ->
+                            AssistChip(
+                                onClick = { vm.addClonesFromActive(count) },
+                                label = { Text("+$count") },
+                            )
+                        }
+                    }
                 }
             }
         }
