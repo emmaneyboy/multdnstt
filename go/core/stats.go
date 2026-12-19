@@ -96,4 +96,5 @@ type Snapshot struct {
 	Share        ShareSnapshot      `json:"share"`
 	Resolvers    []ResolverSnapshot `json:"resolvers"`
 	Clones       []CloneSnapshot    `json:"clones"`
+	Balancer     BalancerSnapshot   `json:"balancer"`
 }

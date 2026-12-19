@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.data.model.BalancerProfile
+import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.ui.components.LabeledField
@@ -259,6 +261,35 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            val balancer = snapshot.balancer
+            SectionCard(
+                title = "Load balancer",
+                subtitle = "Why the last connection went where it did.",
+            ) {
+                KeyValueRow("Strategy", Strategy.fromWire(balancer.strategy.ifBlank { snapshot.strategy }).label)
+                KeyValueRow("Failure sensitivity", BalancerProfile.fromWire(balancer.profile).label)
+                KeyValueRow(
+                    "Candidates",
+                    "${balancer.candidates} (${balancer.healthy} healthy, ${balancer.degraded} degraded)",
+                )
+                KeyValueRow("Last pick", balancer.picked.ifBlank { "none yet" })
+                if (balancer.reason.isNotBlank()) {
+                    Text(
+                        balancer.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (balancer.skipped.isNotEmpty()) {
+                    Text("Skipped clones", style = MaterialTheme.typography.labelLarge)
+                    balancer.skipped.forEach { skip ->
+                        KeyValueRow(skip.name, skip.reason)
                     }
                 }
             }

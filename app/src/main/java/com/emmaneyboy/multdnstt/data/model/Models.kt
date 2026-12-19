@@ -79,8 +79,10 @@ data class ShareSettings(
 data class AppSettings(
     /** system | light | dark */
     val themeMode: String = "system",
-    /** round_robin | least_conn | latency | failover | adaptive */
+    /** round_robin | least_conn | weighted_least_conn | latency | failover | adaptive | p2c */
     val strategy: String = "adaptive",
+    /** balanced | stable | unstable: how strongly failures influence the adaptive score. */
+    val balancerProfile: String = "balanced",
     val mtu: Int = 1500,
     val socksPort: Int = 10808,
     val udpgwEnabled: Boolean = true,
@@ -246,19 +248,49 @@ fun defaultResolvers(): List<ResolverEntry> = listOf(
 )
 
 enum class Strategy(val wire: String, val label: String, val description: String) {
-    ROUND_ROBIN("round_robin", "Round robin", "Distribute new connections evenly across healthy clones"),
-    LEAST_CONN("least_conn", "Lowest load", "Prefer the healthy clone with the fewest active connections"),
-    LATENCY("latency", "Latency weighted", "Prefer the clone with the lowest measured keep-alive RTT"),
-    FAILOVER("failover", "Failover / priority", "Use the highest priority healthy clone, fail over on demand"),
+    ROUND_ROBIN(
+        "round_robin",
+        "Round robin",
+        "Smooth weighted round-robin: connections interleave evenly and follow each clone's weight",
+    ),
+    LEAST_CONN("least_conn", "Lowest load", "Prefer the healthy clone with the fewest connections in flight"),
+    WEIGHTED_LEAST_CONN(
+        "weighted_least_conn",
+        "Weighted lowest load",
+        "Fewest connections relative to clone weight; best when your clones differ in capacity",
+    ),
+    LATENCY("latency", "Latency weighted", "Prefer the clone with the lowest recent keep-alive RTT"),
+    FAILOVER(
+        "failover",
+        "Failover / priority",
+        "Priority tiers: use the best clone in the top tier and spill to the next tier when it is saturated or unhealthy",
+    ),
     ADAPTIVE(
         "adaptive",
         "Adaptive (recommended)",
         "Blend latency, active load, recent failures, priority/weight and short-term throughput; the best overall clone wins",
     ),
+    P2C(
+        "p2c",
+        "Power of two (P2C)",
+        "Sample two clones at random and use the better one by adaptive score; spreads bursts without herding",
+    ),
     ;
 
     companion object {
         fun fromWire(value: String): Strategy = entries.firstOrNull { it.wire == value } ?: ADAPTIVE
+    }
+}
+
+/** How strongly failures influence the adaptive score and P2C. */
+enum class BalancerProfile(val wire: String, val label: String, val description: String) {
+    BALANCED("balanced", "Balanced", "Default failure penalties; a failing clone recovers its share gradually"),
+    STABLE("stable", "Stable network", "Lighter, faster-fading failure penalties for networks where blips are harmless"),
+    UNSTABLE("unstable", "Unstable network", "Heavier, longer-lasting failure penalties to steer away from flaky clones"),
+    ;
+
+    companion object {
+        fun fromWire(value: String): BalancerProfile = entries.firstOrNull { it.wire == value } ?: BALANCED
     }
 }
 

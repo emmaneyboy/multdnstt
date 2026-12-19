@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.emmaneyboy.multdnstt.data.LogRepository
 import com.emmaneyboy.multdnstt.data.model.AppSettings
 import com.emmaneyboy.multdnstt.data.model.AppState
+import com.emmaneyboy.multdnstt.data.model.BalancerProfile
 import com.emmaneyboy.multdnstt.data.model.CloneOverrides
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
@@ -536,6 +537,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setTheme(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode.wire) }
 
     fun setStrategy(strategy: Strategy) = updateSettings { it.copy(strategy = strategy.wire) }
+
+    fun setBalancerProfile(profile: BalancerProfile) = updateSettings { it.copy(balancerProfile = profile.wire) }
 
     fun setSplitMode(mode: SplitMode) = updateSettings { it.copy(splitMode = mode.wire) }
 

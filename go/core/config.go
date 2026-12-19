@@ -19,6 +19,9 @@ const (
 	StrategyLatency    = "latency"
 	StrategyFailover   = "failover"
 	StrategyAdaptive   = "adaptive"
+
+	StrategyWeightedLeastConn = "weighted_least_conn"
+	StrategyP2C               = "p2c"
 )
 
 // ResolverConfig is one reusable DNS resolver assigned to a clone.
@@ -68,6 +71,7 @@ type CloneConfig struct {
 // Config is the complete engine configuration.
 type Config struct {
 	Strategy          string `json:"strategy"`
+	BalancerProfile   string `json:"balancerProfile"` // balanced | stable | unstable
 	SocksHost         string `json:"socksHost"`
 	SocksPort         int    `json:"socksPort"`
 	HevSocksPort      int    `json:"hevSocksPort"`
@@ -106,6 +110,7 @@ type Config struct {
 func defaultConfig() Config {
 	return Config{
 		Strategy:             StrategyAdaptive,
+		BalancerProfile:      BalancerBalanced,
 		QuickProbeOnConnect:  true,
 		Share:                ShareConfig{HTTPEnabled: true},
 		SendBufferKB:         1024,
@@ -213,6 +218,7 @@ func (c *Config) applyDefaults() {
 	c.DNSMaxPollIntervalMs = clampInt(c.DNSMaxPollIntervalMs, c.DNSPollIntervalMs, 60000)
 
 	c.Strategy = normalizeStrategy(c.Strategy)
+	c.BalancerProfile = normalizeBalancerProfile(c.BalancerProfile)
 	c.LogLevel = normalizeLevel(c.LogLevel)
 	for i := range c.Clones {
 		c.Clones[i].applyDefaults()
@@ -332,6 +338,10 @@ func normalizeStrategy(s string) string {
 		return StrategyFailover
 	case StrategyAdaptive, "smart", "auto":
 		return StrategyAdaptive
+	case StrategyWeightedLeastConn, "wlc", "weighted_least_connections":
+		return StrategyWeightedLeastConn
+	case StrategyP2C, "power_of_two", "p2c_adaptive":
+		return StrategyP2C
 	default:
 		return StrategyRoundRobin
 	}

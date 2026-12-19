@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
+import com.emmaneyboy.multdnstt.data.model.BalancerProfile
 import com.emmaneyboy.multdnstt.data.model.SshCipher
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
@@ -154,6 +155,18 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 Text(
                     Strategy.fromWire(settings.strategy).description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                Text("Failure sensitivity", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = BalancerProfile.entries.map { it.wire to it.label },
+                    selected = settings.balancerProfile,
+                    onSelect = { value -> vm.setBalancerProfile(BalancerProfile.fromWire(value)) },
+                )
+                Text(
+                    BalancerProfile.fromWire(settings.balancerProfile).description + ". Used by Adaptive and Power of two.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

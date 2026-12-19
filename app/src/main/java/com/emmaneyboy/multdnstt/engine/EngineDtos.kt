@@ -53,6 +53,7 @@ data class EngineShare(
 @Serializable
 data class EngineConfig(
     val strategy: String = "adaptive",
+    val balancerProfile: String = "balanced",
     val socksHost: String = "127.0.0.1",
     val socksPort: Int = 10808,
     val hevSocksPort: Int = 10809,
@@ -161,6 +162,26 @@ data class ShareSnapshot(
 )
 
 @Serializable
+data class BalancerSkip(
+    val name: String = "",
+    val reason: String = "",
+)
+
+/** The balancer's most recent routing decision, for diagnostics. */
+@Serializable
+data class BalancerSnapshot(
+    val strategy: String = "",
+    val profile: String = "",
+    val healthy: Int = 0,
+    val degraded: Int = 0,
+    val candidates: Int = 0,
+    val picked: String = "",
+    val reason: String = "",
+    val pickedAtMs: Long = 0,
+    val skipped: List<BalancerSkip> = emptyList(),
+)
+
+@Serializable
 data class EngineSnapshot(
     val running: Boolean = false,
     val version: String = "",
@@ -180,6 +201,7 @@ data class EngineSnapshot(
     val share: ShareSnapshot = ShareSnapshot(),
     val resolvers: List<ResolverSnapshot> = emptyList(),
     val clones: List<CloneSnapshot> = emptyList(),
+    val balancer: BalancerSnapshot = BalancerSnapshot(),
 ) {
     val totalBytes: Long get() = totalTxBytes + totalRxBytes
 }

@@ -88,6 +88,7 @@ object EngineConfigFactory {
         val shareAuthMode = if (s.share.authMode == "userpass") "userpass" else "none"
         val config = EngineConfig(
             strategy = s.strategy,
+            balancerProfile = s.balancerProfile,
             socksPort = socksPort,
             hevSocksPort = hevSocksPort(socksPort),
             share = EngineShare(

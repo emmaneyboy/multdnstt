@@ -107,11 +107,23 @@ fingerprints; untouched clones stay connected.
 
 | Strategy | Selection |
 | --- | --- |
-| round_robin | Weighted ring of healthy clones |
-| least_conn | Minimum `activeConns` |
-| latency | Minimum `latency + activeConns*10` (unmeasured = 500 ms + load) |
-| failover | Minimum `priority`, then latency, then load |
-| adaptive | Blends latency, active load, failure counters, priority and weight |
+| round_robin | Smooth weighted round-robin (credit += weight, pick max, subtract total); no weight cap |
+| least_conn | Minimum in-flight load (`activeConns` + channels still opening) |
+| weighted_least_conn | Minimum `(load + 1) / weight` |
+| latency | Minimum `latency + load*10`; old RTT samples drift back to the 500 ms default |
+| failover | Priority tiers; best latency+load inside the lowest tier, spill to the next tier when saturated |
+| adaptive | Latency, load, time-decayed failure pressure, priority, weight, throughput; tuned by the balancer profile |
+| p2c | Two random candidates, lower adaptive score wins |
+
+Candidate set: healthy clones; degraded clones join (with a reduced share) when
+fewer than two healthy clones remain, and serve alone when none are healthy.
+Quarantined, reconnecting, connecting and disabled clones are never candidates.
+A clone that just became healthy ramps its share up over 30 s.
+
+Balancer profiles (`balancerProfile`): `balanced` (default), `stable` (lighter,
+faster-fading failure penalties) and `unstable` (heavier, longer-lasting).
+The last decision (candidate counts, pick reason, skipped clones and why) is
+reported in the snapshot under `balancer`.
 
 TCP connect attempts up to three distinct clones before failing. UDP uses a
 dedicated sticky pin (`udpgwManager.pinned`) and re-pins when the pin is not

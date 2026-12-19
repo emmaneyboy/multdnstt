@@ -73,14 +73,23 @@ type clone struct {
 	lastErr      string
 	resolver     string
 	latencyMs    int64
+	latencyAt    time.Time // when latencyMs was last measured
 	failures     int
 	softFailures int
 	startedAt    time.Time
+
+	// Balancer bookkeeping (see balancer.go).
+	recoveredAt     time.Time // last transition into StateHealthy
+	failPressure    float64   // time-decayed failure score
+	failPressureAt  time.Time
+	pressureDecayAt time.Time
+	wrrCredit       int64 // smooth WRR credit; guarded by Engine.wrrMu
 	sess         *cloneSession
 
 	txBytes     atomic.Int64
 	rxBytes     atomic.Int64
 	activeConns atomic.Int64
+	opening     atomic.Int64 // channels currently being dialled
 	totalConns  atomic.Int64
 	attempt     atomic.Uint64
 	lastSuccess atomic.Int64 // UnixNano of the last successful direct-tcpip dial
@@ -497,6 +506,7 @@ func (c *clone) probe(ctx context.Context) error {
 	latency := time.Since(start)
 	c.mu.Lock()
 	c.latencyMs = latency.Milliseconds()
+	c.latencyAt = time.Now()
 	c.lastErr = ""
 	c.mu.Unlock()
 	c.noteSuccess()
@@ -538,13 +548,18 @@ func drainDial(ch <-chan dialResult) {
 
 // dial opens a counted, pooled direct-tcpip channel through this clone.
 func (c *clone) dial(ctx context.Context, addr string) (net.Conn, error) {
+	// A slow dial already counts as load so the balancer does not oversubscribe
+	// a clone while its channels are still opening.
+	c.opening.Add(1)
 	conn, err := c.dialRaw(ctx, addr)
 	if err != nil {
+		c.opening.Add(-1)
 		return nil, err
 	}
 	c.markTraffic()
 	c.activeConns.Add(1)
 	c.totalConns.Add(1)
+	c.opening.Add(-1)
 	return &countingConn{Conn: conn, c: c}, nil
 }
 
@@ -568,7 +583,11 @@ func (c *clone) recentSuccess(window time.Duration) bool {
 
 func (c *clone) setState(state HealthState, errText string) {
 	c.mu.Lock()
+	previous := c.state
 	c.state = state
+	if state == StateHealthy && previous != StateHealthy {
+		c.recoveredAt = time.Now()
+	}
 	if errText != "" {
 		c.lastErr = errText
 	}
@@ -616,7 +635,9 @@ func (c *clone) setErr(err error) {
 }
 
 func (c *clone) fail(err error) int {
+	halfLife := c.tuning().failHalfLife
 	c.mu.Lock()
+	c.addPressureLocked(1.0, time.Now(), halfLife)
 	c.failures++
 	c.lastErr = err.Error()
 	n := c.failures
@@ -648,7 +669,9 @@ func (c *clone) noteFailure(err error) {
 	if err == nil {
 		return
 	}
+	halfLife := c.tuning().failHalfLife
 	c.mu.Lock()
+	c.addPressureLocked(0.5, time.Now(), halfLife)
 	c.softFailures++
 	c.lastErr = err.Error()
 	n := c.softFailures
@@ -663,6 +686,7 @@ func (c *clone) noteFailure(err error) {
 func (c *clone) noteSuccess() {
 	c.mu.Lock()
 	c.softFailures = 0
+	c.decayPressureOnSuccessLocked(time.Now())
 	c.mu.Unlock()
 }
 
@@ -710,29 +734,41 @@ func sshCipherPreference(cipher string) []string {
 }
 
 // adaptiveScore blends measured latency, active load, recent failures,
-// soft-failure signals, priority/weight and short-term throughput. Lower is
-// better. An unmeasured clone is treated as a mid-latency candidate so it is
-// probed without being preferred over a known healthy clone.
+// priority/weight and short-term throughput. Lower is better. An unmeasured
+// clone is treated as a mid-latency candidate so it is probed without being
+// preferred over a known healthy clone.
 func (c *clone) adaptiveScore() int64 {
+	return c.adaptiveScoreWith(c.tuning())
+}
+
+// adaptiveScoreWith scores the clone with an explicit tuning profile so the
+// balancer resolves the profile once per pick instead of once per clone.
+func (c *clone) adaptiveScoreWith(t balancerTuning) int64 {
+	now := time.Now()
 	c.mu.RLock()
 	latency := c.latencyMs
-	failures := c.failures
-	softFailures := c.softFailures
+	latencyAt := c.latencyAt
+	state := c.state
+	recovered := c.recoveredAt
 	priority := c.cfg.Priority
 	weight := c.cfg.Weight
 	c.mu.RUnlock()
 
-	if latency <= 0 {
-		latency = 500
-	}
 	if weight < 1 {
 		weight = 1
 	}
-	score := float64(latency)
-	score += float64(c.activeLoad()) * 180.0
-	score += float64(failures) * 1800.0
-	score += float64(softFailures) * 900.0
+	score := effectiveLatency(latency, latencyAt, now)
+	score += float64(c.activeLoad()) * t.loadPenalty
+	score += c.failurePressureAt(now, t.failHalfLife) * t.failurePenalty
 	score += float64(priority) * 40.0
+	if state == StateDegraded {
+		score += t.degradedPenalty
+	}
+	if !recovered.IsZero() {
+		if age := now.Sub(recovered); age >= 0 && age < rampDuration {
+			score += (1 - float64(age)/float64(rampDuration)) * t.rampPenalty
+		}
+	}
 	if tp := c.throughputBps(); tp > 0 {
 		bonus := tp / 1024.0 * 40.0
 		if bonus > 1200.0 {
@@ -802,15 +838,24 @@ func (c *clone) latency() int64 {
 func (c *clone) latencyScore() int64 {
 	c.mu.RLock()
 	l := c.latencyMs
+	at := c.latencyAt
+	degraded := c.state == StateDegraded
 	c.mu.RUnlock()
+	var score int64
 	if l <= 0 {
-		return 500 + c.activeLoad()*25
+		score = unmeasuredLatency + c.activeLoad()*25
+	} else {
+		score = int64(effectiveLatency(l, at, time.Now())) + c.activeLoad()*10
 	}
-	return l + c.activeLoad()*10
+	if degraded {
+		score += degradedLatencyPenalty
+	}
+	return score
 }
 
+// activeLoad is established connections plus channels still being opened.
 func (c *clone) activeLoad() int64 {
-	return c.activeConns.Load()
+	return c.activeConns.Load() + c.opening.Load()
 }
 
 func (c *clone) priority() int {

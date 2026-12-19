@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +37,10 @@ type Engine struct {
 	startedAt time.Time
 	rr        atomic.Uint64
 	logs      *logRing
+
+	wrrMu        sync.Mutex // guards clone.wrrCredit
+	balMu        sync.Mutex // guards lastDecision
+	lastDecision BalancerSnapshot
 
 	protectorMu sync.RWMutex
 	protector   SocketProtector
@@ -492,6 +495,7 @@ func (e *Engine) Snapshot() string {
 	if udpgw != nil {
 		snap.UdpGw = udpgw.snapshot()
 	}
+	snap.Balancer = e.balancerSnapshot(cfg)
 	return mustJSON(snap)
 }
 
@@ -545,90 +549,6 @@ func (e *Engine) pickResolver(c *clone, attempt uint64, ctx context.Context) *Re
 		return e.resolvers.quickChoose(ctx, e, c)
 	}
 	return e.resolvers.choose(c.cfg, c.cfg.ID)
-}
-
-// pickClone chooses a healthy clone according to the configured strategy.
-// `exclude` contains clone ids already attempted for the current connection.
-func (e *Engine) pickClone(exclude map[string]bool) *clone {
-	e.mu.Lock()
-	clones := e.cloneSliceLocked()
-	strategy := e.cfg.Strategy
-	rr := e.rr.Add(1)
-	e.mu.Unlock()
-
-	if len(clones) == 0 {
-		return nil
-	}
-
-	healthy := make([]*clone, 0, len(clones))
-	degraded := make([]*clone, 0, len(clones))
-	for _, c := range clones {
-		switch {
-		case c.usable(exclude):
-			healthy = append(healthy, c)
-		case c.degradedUsable(exclude):
-			degraded = append(degraded, c)
-		}
-	}
-	candidates := healthy
-	if len(candidates) == 0 {
-		candidates = degraded
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-
-	switch strategy {
-	case StrategyLeastConn:
-		best := candidates[0]
-		for _, c := range candidates[1:] {
-			if c.activeLoad() < best.activeLoad() {
-				best = c
-			}
-		}
-		return best
-	case StrategyLatency:
-		best := candidates[0]
-		bestScore := best.latencyScore()
-		for _, c := range candidates[1:] {
-			if score := c.latencyScore(); score < bestScore {
-				best, bestScore = c, score
-			}
-		}
-		return best
-	case StrategyFailover:
-		sort.SliceStable(candidates, func(i, j int) bool {
-			if candidates[i].priority() == candidates[j].priority() {
-				return candidates[i].latencyScore() < candidates[j].latencyScore()
-			}
-			return candidates[i].priority() < candidates[j].priority()
-		})
-		return candidates[0]
-	case StrategyAdaptive:
-		best := candidates[0]
-		bestScore := best.adaptiveScore()
-		for _, c := range candidates[1:] {
-			if score := c.adaptiveScore(); score < bestScore {
-				best, bestScore = c, score
-			}
-		}
-		return best
-	default:
-		ring := make([]*clone, 0, len(candidates)*2)
-		for _, c := range candidates {
-			repeat := c.weight()
-			if repeat < 1 {
-				repeat = 1
-			}
-			if repeat > 5 {
-				repeat = 5
-			}
-			for i := 0; i < repeat; i++ {
-				ring = append(ring, c)
-			}
-		}
-		return ring[int(rr)%len(ring)]
-	}
 }
 
 // dialViaAny implements pre-stream failover: up to three distinct healthy
