@@ -72,7 +72,7 @@ class AppRepository(context: Context) {
 
     suspend fun mutate(transform: (AppState) -> AppState): Boolean {
         ensureLoaded()
-        mutex.withLock {
+        return mutex.withLock {
             val current = _state.value
             val next = transform(current)
             if (next == current) return@withLock false
