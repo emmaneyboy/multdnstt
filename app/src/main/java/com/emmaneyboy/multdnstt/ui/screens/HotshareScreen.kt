@@ -3,7 +3,6 @@ package com.emmaneyboy.multdnstt.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -126,7 +125,10 @@ fun HotshareScreen(vm: MainViewModel) {
                     ) { Text("Apply Hotshare") }
                     OutlinedButton(
                         enabled = shareDirty,
-                        onClick = { shareDraft = settings.share },
+                        onClick = {
+                            shareDraft = settings.share
+                            vm.notifyActionCompleted("Unsaved Hotshare settings discarded")
+                        },
                     ) { Text("Discard") }
                 }
             }
@@ -189,7 +191,7 @@ fun HotshareScreen(vm: MainViewModel) {
                                 }
                             }
                         }
-                        HotshareEndpoint("${endpoints[tab].first} proxy", endpoints[tab].second)
+                        HotshareEndpoint(vm, "${endpoints[tab].first} proxy", endpoints[tab].second)
                         Text(
                             "Bandwidth warning: every shared connection uses this phone's tunnel and mobile/Wi-Fi link. " +
                                 "HTTP mode carries HTTP/HTTPS (CONNECT) TCP traffic only; use SOCKS5 for UDP. " +
@@ -207,7 +209,7 @@ fun HotshareScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun HotshareEndpoint(title: String, url: String) {
+private fun HotshareEndpoint(vm: MainViewModel, title: String, url: String) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge)
@@ -222,8 +224,10 @@ private fun HotshareEndpoint(title: String, url: String) {
             OutlinedButton(
                 onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(title, url))
-                    Toast.makeText(context, "$title URL copied", Toast.LENGTH_SHORT).show()
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText(title, url))
+                        vm.notifyActionCompleted("$title URL copied")
+                    }
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("Copy URL") }

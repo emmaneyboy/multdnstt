@@ -31,14 +31,14 @@ import com.emmaneyboy.multdnstt.vpn.VpnController
 import com.emmaneyboy.multdnstt.util.ProxyLink
 import com.emmaneyboy.multdnstt.vpn.VpnLaunch
 import com.emmaneyboy.multdnstt.vpn.VpnState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,8 +63,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Rolling per-second download/upload samples; cleared whenever the VPN is not connected. */
     val speedHistory: StateFlow<List<SpeedSample>> = _speedHistory.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 12)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _messages = Channel<String>(Channel.UNLIMITED)
+    val messages = _messages.receiveAsFlow()
 
     private val _pingReport = MutableStateFlow<PingReport?>(null)
     val pingReport: StateFlow<PingReport?> = _pingReport.asStateFlow()
@@ -132,23 +132,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun message(text: String) {
-        _messages.tryEmit(text)
+        _messages.trySend(text)
+    }
+
+    fun notifyActionCompleted(text: String) {
+        message(text)
     }
 
     // ---------------------------------------------------------------------
     // persistence + live reconcile
     // ---------------------------------------------------------------------
 
-    private fun persist(block: (AppState) -> AppState) {
+    private fun persist(
+        successMessage: String? = null,
+        block: (AppState) -> AppState,
+    ) {
         viewModelScope.launch {
-            repo.mutate(block)
-            reconcileNow()
+            val changed = try {
+                repo.mutate(block)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Could not save changes: ${e.message ?: "storage error"}")
+                return@launch
+            }
+            if (!changed) return@launch
+
+            val reconciled = try {
+                reconcileNow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Changes saved, but the live update failed: ${e.message ?: "unknown error"}")
+                return@launch
+            }
+            successMessage?.let { text ->
+                message(
+                    if (reconciled) text
+                    else "Changes saved, but the live update failed; they will apply after reconnect",
+                )
+            }
         }
     }
 
-    private suspend fun reconcileNow() {
-        if (EngineHolder.current() == null) return
-        reconcileMutex.withLock {
+    private suspend fun reconcileNow(): Boolean {
+        if (EngineHolder.current() == null) return true
+        return reconcileMutex.withLock {
             withContext(Dispatchers.IO) {
                 val result = EngineConfigFactory.build(repo.state.value, requireClones = false)
                 val config = result.getOrNull()
@@ -158,11 +187,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "engine",
                         "reconcile skipped: ${result.exceptionOrNull()?.message}",
                     )
-                    return@withContext
+                    return@withContext false
                 }
-                EngineHolder.updateConfig(config)?.let { report ->
-                    LogRepository.local("info", "engine", "reconcile: ${report.message}")
-                }
+                val report = EngineHolder.updateConfig(config) ?: return@withContext false
+                LogRepository.local("info", "engine", "reconcile: ${report.message}")
+                true
             }
         }
     }
@@ -247,8 +276,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetTrafficStats() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { TelemetryManager.resetCounters() }
-            message("Traffic counters reset")
+            try {
+                withContext(Dispatchers.IO) { TelemetryManager.resetCounters() }
+                message("Traffic counters reset")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Could not reset traffic counters: ${e.message ?: "unknown error"}")
+            }
         }
     }
 
@@ -257,7 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun saveProfile(profile: Profile) {
-        persist { s ->
+        persist("Profile saved") { s ->
             val exists = s.profiles.any { it.id == profile.id }
             val profiles = if (exists) {
                 s.profiles.map { if (it.id == profile.id) profile else it }
@@ -272,7 +307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteProfile(id: String) {
-        persist { s ->
+        persist("Profile deleted") { s ->
             val remaining = s.profiles.filterNot { it.id == id }
             s.copy(
                 profiles = remaining,
@@ -286,7 +321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun duplicateProfile(id: String) {
-        persist { s ->
+        persist("Profile duplicated") { s ->
             val original = s.profiles.firstOrNull { it.id == id } ?: return@persist s
             val used = s.profiles.map { it.name }.toSet()
             s.copy(profiles = s.profiles + original.copy(id = newId(), name = uniqueProfileName(original.name, used)))
@@ -312,7 +347,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Removes the given profiles and every clone spawned from them. */
     fun deleteProfiles(ids: Set<String>) {
         if (ids.isEmpty()) return
-        persist { s ->
+        val label = if (ids.size == 1) "Profile and its clones deleted" else
+            "${ids.size} profiles and their clones deleted"
+        persist(label) { s ->
             val remaining = s.profiles.filterNot { it.id in ids }
             s.copy(
                 profiles = remaining,
@@ -327,11 +364,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Removes every profile together with all clones. */
     fun clearProfiles() {
-        persist { s -> s.copy(profiles = emptyList(), clones = emptyList(), activeProfileId = null) }
+        persist("All profiles and clones cleared") { s ->
+            s.copy(profiles = emptyList(), clones = emptyList(), activeProfileId = null)
+        }
     }
 
     fun setActiveProfile(id: String) {
-        persist { s -> s.copy(activeProfileId = id) }
+        persist("Active profile changed") { s -> s.copy(activeProfileId = id) }
     }
 
     // ---------------------------------------------------------------------
@@ -340,7 +379,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addClones(profileId: String, count: Int) {
         if (count <= 0) return
-        persist { s ->
+        val label = if (count == 1) "clone added" else "$count clones added"
+        persist(label) { s ->
             val profile = s.profiles.firstOrNull { it.id == profileId } ?: return@persist s
             val existing = s.clones.count { it.profileId == profileId }
             val picks = distributedResolverPicks(resolverPool(s, profile), count)
@@ -399,16 +439,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateClone(spec: CloneSpec) {
-        persist { s -> s.copy(clones = s.clones.map { if (it.id == spec.id) spec else it }) }
+        persist("Clone saved") { s ->
+            s.copy(clones = s.clones.map { if (it.id == spec.id) spec else it })
+        }
     }
 
     fun deleteClone(id: String) {
-        persist { s -> s.copy(clones = s.clones.filterNot { it.id == id }) }
+        persist("Clone deleted") { s -> s.copy(clones = s.clones.filterNot { it.id == id }) }
     }
 
     /** Clears every clone, or only the ones spawned from [profileId]. */
     fun deleteClonesForProfile(profileId: String?) {
-        persist { s ->
+        persist(
+            if (profileId == null) "All clones cleared" else "Profile clones cleared",
+        ) { s ->
             s.copy(
                 clones = if (profileId == null) {
                     emptyList()
@@ -420,7 +464,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun duplicateClone(id: String) {
-        persist { s ->
+        persist("Clone duplicated") { s ->
             val original = s.clones.firstOrNull { it.id == id } ?: return@persist s
             val used = s.clones.map { it.name }.toSet()
             val copy = original.copy(
@@ -461,18 +505,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val pickName = snapshot.resolvers.firstOrNull { it.id == pick }?.let { resolver ->
             resolver.name.ifBlank { resolver.address }
         } ?: pick
-        persist { s ->
+        persist("Resolver for “${clone.name}” set to $pickName") { s ->
             s.copy(
                 clones = s.clones.map {
                     if (it.id == id) it.copy(resolverIds = resolverIds) else it
                 },
             )
         }
-        message("Resolver for “${clone.name}” set to $pickName")
     }
 
     fun setCloneEnabled(id: String, enabled: Boolean) {
-        persist { s ->
+        persist(if (enabled) "Clone enabled" else "Clone disabled") { s ->
             s.copy(clones = s.clones.map { if (it.id == id) it.copy(enabled = enabled) else it })
         }
     }
@@ -484,7 +527,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun saveResolver(entry: ResolverEntry) {
-        persist { s ->
+        persist("Resolver saved") { s ->
             val exists = s.resolvers.any { it.id == entry.id }
             val resolvers = if (exists) {
                 s.resolvers.map { if (it.id == entry.id) entry else it }
@@ -496,7 +539,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteResolver(id: String) {
-        persist { s ->
+        persist("Resolver deleted") { s ->
             s.copy(
                 resolvers = s.resolvers.filterNot { it.id == id },
                 profiles = s.profiles.map { it.copy(resolverIds = it.resolverIds - id) },
@@ -506,16 +549,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setResolverEnabled(id: String, enabled: Boolean) {
-        persist { s ->
+        persist(if (enabled) "Resolver enabled" else "Resolver disabled") { s ->
             s.copy(resolvers = s.resolvers.map { if (it.id == id) it.copy(enabled = enabled) else it })
         }
     }
 
     fun addPresets(entries: List<ResolverEntry>) {
-        persist { s ->
-            val existing = s.resolvers.map { it.type + "|" + it.address }.toSet()
+        val existingKeys = repo.state.value.resolvers.map { it.type + "|" + it.address }.toSet()
+        val addCount = entries
+            .map { it.type + "|" + it.address }
+            .distinct()
+            .count { it !in existingKeys }
+        if (addCount == 0) return
+        val label = if (addCount == 1) "Resolver preset added" else "$addCount resolver presets added"
+        persist(label) { s ->
+            val existing = s.resolvers.map { it.type + "|" + it.address }.toMutableSet()
             val fresh = entries
-                .filterNot { (it.type + "|" + it.address) in existing }
+                .filter { existing.add(it.type + "|" + it.address) }
                 .map { it.copy(id = newId(), preset = true) }
             s.copy(resolvers = s.resolvers + fresh)
         }
@@ -530,20 +580,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // settings
     // ---------------------------------------------------------------------
 
-    fun updateSettings(block: (AppSettings) -> AppSettings) {
-        persist { s -> s.copy(settings = block(s.settings)) }
+    fun updateSettings(
+        successMessage: String? = "Settings saved; some changes may require reconnecting",
+        block: (AppSettings) -> AppSettings,
+    ) {
+        persist(successMessage) { s -> s.copy(settings = block(s.settings)) }
     }
 
-    fun setTheme(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode.wire) }
+    fun setTheme(mode: ThemeMode) = updateSettings("Theme updated") { it.copy(themeMode = mode.wire) }
 
-    fun setStrategy(strategy: Strategy) = updateSettings { it.copy(strategy = strategy.wire) }
+    fun setStrategy(strategy: Strategy) = updateSettings("Load-balancing strategy updated") {
+        it.copy(strategy = strategy.wire)
+    }
 
-    fun setBalancerProfile(profile: BalancerProfile) = updateSettings { it.copy(balancerProfile = profile.wire) }
+    fun setBalancerProfile(profile: BalancerProfile) = updateSettings("Failure sensitivity updated") {
+        it.copy(balancerProfile = profile.wire)
+    }
 
-    fun setSplitMode(mode: SplitMode) = updateSettings { it.copy(splitMode = mode.wire) }
+    fun setSplitMode(mode: SplitMode) = updateSettings("Split-tunnelling mode updated") {
+        it.copy(splitMode = mode.wire)
+    }
 
     fun setSplitSelection(packages: List<String>, selected: Boolean) {
-        updateSettings { settings ->
+        updateSettings(successMessage = null) { settings ->
             when (SplitMode.fromWire(settings.splitMode)) {
                 SplitMode.ONLY -> settings.copy(
                     allowedPackages = if (selected) {
@@ -568,26 +627,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Restores factory defaults while preserving profiles, resolvers and clones. */
     fun restoreDefaults() {
-        persist { s -> s.copy(settings = AppSettings()) }
-        message("Default settings restored (profiles and resolvers kept)")
+        persist("Default settings restored (profiles and resolvers kept)") { s ->
+            s.copy(settings = AppSettings())
+        }
     }
 
     // ---------------------------------------------------------------------
     // logs
     // ---------------------------------------------------------------------
 
-    fun clearLogs() = LogRepository.clear()
+    fun clearLogs() {
+        if (LogRepository.lines.value.isEmpty()) return
+        LogRepository.clear()
+        message("Logs cleared")
+    }
 
     fun setLogsPaused(paused: Boolean) {
+        if (LogRepository.paused == paused) return
         LogRepository.paused = paused
+        message(if (paused) "Live logs paused" else "Live logs resumed")
     }
 
     // ---------------------------------------------------------------------
     // hotshare
     // ---------------------------------------------------------------------
 
-    private fun updateShare(block: (ShareSettings) -> ShareSettings) {
-        persist { s -> s.copy(settings = s.settings.copy(share = block(s.settings.share))) }
+    private fun updateShare(
+        successMessage: String,
+        block: (ShareSettings) -> ShareSettings,
+    ) {
+        persist(successMessage) { s -> s.copy(settings = s.settings.copy(share = block(s.settings.share))) }
     }
 
     fun setHotshareEnabled(enabled: Boolean) {
@@ -596,7 +665,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Set a Hotshare username and password on the Hotshare tab and apply first")
             return
         }
-        updateShare { it.copy(enabled = enabled) }
+        updateShare(if (enabled) "Hotshare enabled" else "Hotshare disabled") {
+            it.copy(enabled = enabled)
+        }
     }
 
     fun applyShareSettings(share: ShareSettings) {
@@ -617,9 +688,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Hotshare username and password must be 255 bytes or shorter")
             return
         }
-        updateShare { normalized }
-        viewModelScope.launch { refreshHotshareAddress() }
-        message("Hotshare settings applied")
+        updateShare("Hotshare settings applied") { normalized }
     }
 
     // ---------------------------------------------------------------------
@@ -634,18 +703,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _pinging.value = true
-            val report = withContext(Dispatchers.IO) {
-                EngineHolder.ping(
-                    PingRequest(
-                        target = target.trim(),
-                        timeoutMs = 8000,
-                        includeResolvers = true,
-                    ),
-                )
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    EngineHolder.ping(
+                        PingRequest(
+                            target = target.trim(),
+                            timeoutMs = 8000,
+                            includeResolvers = true,
+                        ),
+                    )
+                }
+                _pingReport.value = report
+                if (report == null) {
+                    message("Diagnostics unavailable")
+                } else {
+                    message(report.message.ifBlank { "Diagnostics complete" })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Diagnostics failed: ${e.message ?: "unknown error"}")
+            } finally {
+                _pinging.value = false
             }
-            _pingReport.value = report
-            _pinging.value = false
-            if (report == null) message("Diagnostics unavailable")
         }
     }
 
@@ -657,20 +737,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _resolversProbing.value = true
-            val report = withContext(Dispatchers.IO) {
-                EngineHolder.ping(
-                    PingRequest(
-                        timeoutMs = 6000,
-                        includeResolvers = true,
-                        resolversOnly = true,
-                    ),
-                )
-            }
-            _resolversProbing.value = false
-            if (report == null) {
-                message("Resolver probe unavailable")
-            } else {
-                message(report.message.ifBlank { "Resolver health refreshed" })
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    EngineHolder.ping(
+                        PingRequest(
+                            timeoutMs = 6000,
+                            includeResolvers = true,
+                            resolversOnly = true,
+                        ),
+                    )
+                }
+                if (report == null) {
+                    message("Resolver probe unavailable")
+                } else {
+                    message(report.message.ifBlank { "Resolver health refreshed" })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Resolver probe failed: ${e.message ?: "unknown error"}")
+            } finally {
+                _resolversProbing.value = false
             }
         }
     }
@@ -715,63 +802,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun importProfiles(raw: String) {
         viewModelScope.launch {
-            repo.decodeProfiles(raw)
-                .onSuccess { payload ->
-                    if (payload.profiles.isEmpty()) {
-                        message("Import failed: the payload contains no profiles")
-                        return@onSuccess
-                    }
-                    var imported = 0
-                    repo.mutate { s ->
-                        val usedResolverIds = s.resolvers.map { it.id }.toMutableSet()
-                        val resolverIdMap = mutableMapOf<String, String>()
-                        val resolvers = s.resolvers.toMutableList()
-                        payload.resolvers.forEach { incoming ->
-                            val existing = resolvers.firstOrNull {
-                                it.type == incoming.type && it.address == incoming.address
-                            }
-                            if (existing != null) {
-                                resolverIdMap[incoming.id] = existing.id
-                            } else {
-                                val freshId = if (incoming.id in usedResolverIds) newId() else incoming.id
-                                val copy = incoming.copy(id = freshId)
-                                resolvers += copy
-                                usedResolverIds += freshId
-                                resolverIdMap[incoming.id] = freshId
-                            }
+            val payload = repo.decodeProfiles(raw).getOrElse {
+                message("Import failed: ${it.message ?: "invalid data"}")
+                return@launch
+            }
+            if (payload.profiles.isEmpty()) {
+                message("Import failed: the payload contains no profiles")
+                return@launch
+            }
+            var imported = 0
+            val changed = try {
+                repo.mutate { s ->
+                    val usedResolverIds = s.resolvers.map { it.id }.toMutableSet()
+                    val resolverIdMap = mutableMapOf<String, String>()
+                    val resolvers = s.resolvers.toMutableList()
+                    payload.resolvers.forEach { incoming ->
+                        val existing = resolvers.firstOrNull {
+                            it.type == incoming.type && it.address == incoming.address
                         }
+                        if (existing != null) {
+                            resolverIdMap[incoming.id] = existing.id
+                        } else {
+                            val freshId = if (incoming.id in usedResolverIds) newId() else incoming.id
+                            val copy = incoming.copy(id = freshId)
+                            resolvers += copy
+                            usedResolverIds += freshId
+                            resolverIdMap[incoming.id] = freshId
+                        }
+                    }
 
-                        val usedProfileIds = s.profiles.map { it.id }.toMutableSet()
-                        val usedNames = s.profiles.map { it.name }.toMutableSet()
-                        val incomingProfiles = payload.profiles.map { profile ->
-                            val mappedResolvers = profile.resolverIds
-                                .mapNotNull { resolverIdMap[it] ?: it.takeIf { id -> id in usedResolverIds } }
-                                .distinct()
-                            val freshId = if (profile.id in usedProfileIds) newId() else profile.id
-                            usedProfileIds += freshId
-                            val baseName = profile.name.ifBlank {
-                                profile.domain.ifBlank { "Imported profile" }
-                            }
-                            var name = baseName
-                            var suffix = 2
-                            while (name in usedNames) {
-                                name = "$baseName ($suffix)"
-                                suffix++
-                            }
-                            usedNames += name
-                            profile.copy(id = freshId, name = name, resolverIds = mappedResolvers)
+                    val usedProfileIds = s.profiles.map { it.id }.toMutableSet()
+                    val usedNames = s.profiles.map { it.name }.toMutableSet()
+                    val incomingProfiles = payload.profiles.map { profile ->
+                        val mappedResolvers = profile.resolverIds
+                            .mapNotNull { resolverIdMap[it] ?: it.takeIf { id -> id in usedResolverIds } }
+                            .distinct()
+                        val freshId = if (profile.id in usedProfileIds) newId() else profile.id
+                        usedProfileIds += freshId
+                        val baseName = profile.name.ifBlank {
+                            profile.domain.ifBlank { "Imported profile" }
                         }
-                        imported = incomingProfiles.size
-                        s.copy(
-                            profiles = s.profiles + incomingProfiles,
-                            resolvers = resolvers,
-                            activeProfileId = s.activeProfileId ?: incomingProfiles.firstOrNull()?.id,
-                        )
+                        var name = baseName
+                        var suffix = 2
+                        while (name in usedNames) {
+                            name = "$baseName ($suffix)"
+                            suffix++
+                        }
+                        usedNames += name
+                        profile.copy(id = freshId, name = name, resolverIds = mappedResolvers)
                     }
-                    reconcileNow()
-                    message("Imported $imported profile(s); existing profiles were kept")
+                    imported = incomingProfiles.size
+                    s.copy(
+                        profiles = s.profiles + incomingProfiles,
+                        resolvers = resolvers,
+                        activeProfileId = s.activeProfileId ?: incomingProfiles.firstOrNull()?.id,
+                    )
                 }
-                .onFailure { message("Import failed: ${it.message}") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Import failed: ${e.message ?: "storage error"}")
+                return@launch
+            }
+            if (!changed) return@launch
+            val reconciled = try {
+                reconcileNow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("Imported $imported profile(s), but the live update failed: ${e.message ?: "unknown error"}")
+                return@launch
+            }
+            message(
+                if (reconciled) {
+                    "Imported $imported profile(s); existing profiles were kept"
+                } else {
+                    "Imported $imported profile(s), but the live update failed; changes apply after reconnect"
+                },
+            )
         }
     }
 }

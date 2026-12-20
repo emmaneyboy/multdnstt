@@ -70,16 +70,17 @@ class AppRepository(context: Context) {
         }
     }
 
-    suspend fun mutate(transform: (AppState) -> AppState) {
+    suspend fun mutate(transform: (AppState) -> AppState): Boolean {
         ensureLoaded()
         mutex.withLock {
-            val next = transform(_state.value)
-            _state.value = next
-            runCatching {
-                appContext.multdnsttStore.edit { prefs ->
-                    prefs[stateKey] = json.encodeToString(AppState.serializer(), next)
-                }
+            val current = _state.value
+            val next = transform(current)
+            if (next == current) return@withLock false
+            appContext.multdnsttStore.edit { prefs ->
+                prefs[stateKey] = json.encodeToString(AppState.serializer(), next)
             }
+            _state.value = next
+            true
         }
     }
 

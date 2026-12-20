@@ -45,9 +45,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.LogRepository
 import com.emmaneyboy.multdnstt.engine.LogLine
+import com.emmaneyboy.multdnstt.ui.MainViewModel
 
 @Composable
-fun LogsScreen() {
+fun LogsScreen(vm: MainViewModel) {
     val lines by LogRepository.lines.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -123,7 +124,7 @@ fun LogsScreen() {
             )
             TextButton(onClick = {
                 paused = !paused
-                LogRepository.paused = paused
+                vm.setLogsPaused(paused)
             }) {
                 Icon(
                     if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -135,6 +136,7 @@ fun LogsScreen() {
             }
             TextButton(onClick = {
                 clipboard.setText(AnnotatedString(LogRepository.exportText(level, query)))
+                vm.notifyActionCompleted("Logs copied")
             }) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -152,7 +154,7 @@ fun LogsScreen() {
                 Spacer(Modifier.width(4.dp))
                 Text("Export")
             }
-            TextButton(onClick = { LogRepository.clear() }) {
+            TextButton(onClick = { vm.clearLogs() }) {
                 Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
             }
         }

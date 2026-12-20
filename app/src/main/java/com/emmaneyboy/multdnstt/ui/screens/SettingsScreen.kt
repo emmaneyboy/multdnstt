@@ -60,7 +60,7 @@ fun SettingsScreen(vm: MainViewModel) {
     // Shared by the Tunnel and Transport cards: both persist the same engine
     // settings, so either Apply button saves the complete transport section.
     val applyTransport: () -> Unit = {
-        vm.updateSettings { current ->
+        vm.updateSettings("Settings saved; some changes require reconnecting") { current ->
             current.copy(
                 mtu = draft.mtu,
                 socksPort = draft.socksPort,
@@ -137,7 +137,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 Button(
                     enabled = dnsDirty,
                     onClick = {
-                        vm.updateSettings { current ->
+                        vm.updateSettings("DNS settings saved; reconnect to apply") { current ->
                             current.copy(dns1 = draft.dns1.trim(), dns2 = draft.dns2.trim())
                         }
                     },
@@ -179,7 +179,13 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
+                    OutlinedButton(
+                        enabled = draftDirty,
+                        onClick = {
+                            draft = settings
+                            vm.notifyActionCompleted("Unsaved settings discarded")
+                        },
+                    ) { Text("Discard") }
                 }
             }
         }
@@ -253,11 +259,19 @@ fun SettingsScreen(vm: MainViewModel) {
                 ChoiceChips(
                     options = listOf("debug" to "Debug", "info" to "Info", "warn" to "Warn", "error" to "Error"),
                     selected = settings.logLevel,
-                    onSelect = { value -> vm.updateSettings { it.copy(logLevel = value) } },
+                    onSelect = { value ->
+                        vm.updateSettings("Log level updated") { it.copy(logLevel = value) }
+                    },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
+                    OutlinedButton(
+                        enabled = draftDirty,
+                        onClick = {
+                            draft = settings
+                            vm.notifyActionCompleted("Unsaved settings discarded")
+                        },
+                    ) { Text("Discard") }
                 }
                 Text(
                     "MTU, SOCKS port, TLS camouflage and probe interval changes apply on the next connection; clone and strategy edits reconcile live.",

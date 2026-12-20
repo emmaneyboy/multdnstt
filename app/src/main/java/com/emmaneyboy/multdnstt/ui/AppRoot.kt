@@ -199,7 +199,7 @@ fun AppRoot(
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
             composable(Routes.SETTINGS) { SettingsScreen(vm) }
-            composable(Routes.LOGS) { LogsScreen() }
+            composable(Routes.LOGS) { LogsScreen(vm) }
         }
     }
 }
