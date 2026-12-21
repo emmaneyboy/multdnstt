@@ -597,6 +597,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         it.copy(balancerProfile = profile.wire)
     }
 
+    fun setCapacityAwareBalancing(enabled: Boolean) = updateSettings("Capacity-aware scoring updated") {
+        it.copy(capacityAwareBalancing = enabled)
+    }
+
     fun setSplitMode(mode: SplitMode) = updateSettings("Split-tunnelling mode updated") {
         it.copy(splitMode = mode.wire)
     }

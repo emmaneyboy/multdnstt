@@ -89,6 +89,7 @@ object EngineConfigFactory {
         val config = EngineConfig(
             strategy = s.strategy,
             balancerProfile = s.balancerProfile,
+            capacityAwareBalancing = s.capacityAwareBalancing,
             socksPort = socksPort,
             hevSocksPort = hevSocksPort(socksPort),
             share = EngineShare(

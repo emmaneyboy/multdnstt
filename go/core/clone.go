@@ -100,6 +100,8 @@ type clone struct {
 	lastTx     int64
 	lastRx     int64
 	lastSample time.Time
+	peakBps    float64   // best observed tx+rx rate, decays with capacityHalfLife
+	peakAt     time.Time // when peakBps was last updated
 
 	compressionNotice sync.Once
 	notify            chan struct{}
@@ -769,7 +771,10 @@ func (c *clone) adaptiveScoreWith(t balancerTuning) int64 {
 			score += (1 - float64(age)/float64(rampDuration)) * t.rampPenalty
 		}
 	}
-	if tp := c.throughputBps(); tp > 0 {
+	if t.capacityAware {
+		peak, current := c.capacityBps(now)
+		score += capacityAdjustment(peak, current)
+	} else if tp := c.throughputBps(); tp > 0 {
 		bonus := tp / 1024.0 * 40.0
 		if bonus > 1200.0 {
 			bonus = 1200.0
@@ -912,23 +917,7 @@ func (c *clone) snapshot(now time.Time) CloneSnapshot {
 	score := c.adaptiveScore() / 10
 
 	tx, rx := c.txBytes.Load(), c.rxBytes.Load()
-	c.rateMu.Lock()
-	if c.lastSample.IsZero() {
-		c.lastSample = now
-		c.lastTx, c.lastRx = tx, rx
-	} else if dt := now.Sub(c.lastSample).Seconds(); dt > 0.05 {
-		c.txBps = float64(tx-c.lastTx) / dt
-		c.rxBps = float64(rx-c.lastRx) / dt
-		c.lastTx, c.lastRx, c.lastSample = tx, rx, now
-	}
-	if c.txBps < 0 {
-		c.txBps = 0
-	}
-	if c.rxBps < 0 {
-		c.rxBps = 0
-	}
-	txBps, rxBps := c.txBps, c.rxBps
-	c.rateMu.Unlock()
+	txBps, rxBps := c.sampleRates(now, 50*time.Millisecond)
 
 	uptime := int64(0)
 	if state == StateHealthy && !started.IsZero() {
@@ -963,12 +952,65 @@ func (c *clone) snapshot(now time.Time) CloneSnapshot {
 	}
 }
 
+// sampleRates refreshes the tx/rx rates when more than minInterval has passed
+// since the previous sample, tracks the peak-throughput estimate, and returns
+// the current rates. Both the stats snapshot and the balancer call it, so the
+// rates stay fresh even when nothing is polling the UI.
+func (c *clone) sampleRates(now time.Time, minInterval time.Duration) (txBps, rxBps float64) {
+	tx, rx := c.txBytes.Load(), c.rxBytes.Load()
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	if c.lastSample.IsZero() {
+		c.lastSample = now
+		c.lastTx, c.lastRx = tx, rx
+	} else if dt := now.Sub(c.lastSample); dt > minInterval {
+		secs := dt.Seconds()
+		c.txBps = float64(tx-c.lastTx) / secs
+		c.rxBps = float64(rx-c.lastRx) / secs
+		c.lastTx, c.lastRx, c.lastSample = tx, rx, now
+		if c.txBps < 0 {
+			c.txBps = 0
+		}
+		if c.rxBps < 0 {
+			c.rxBps = 0
+		}
+		cur := c.txBps + c.rxBps
+		if !c.peakAt.IsZero() {
+			c.peakBps *= decayFactor(now.Sub(c.peakAt), capacityHalfLife)
+		}
+		if cur > c.peakBps {
+			c.peakBps = cur
+		}
+		c.peakAt = now
+	}
+	if c.txBps < 0 {
+		c.txBps = 0
+	}
+	if c.rxBps < 0 {
+		c.rxBps = 0
+	}
+	return c.txBps, c.rxBps
+}
+
+// capacityBps returns the decayed peak throughput and the current throughput.
+func (c *clone) capacityBps(now time.Time) (peak, current float64) {
+	tx, rx := c.sampleRates(now, time.Second)
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	peak = c.peakBps
+	if !c.peakAt.IsZero() {
+		peak *= decayFactor(now.Sub(c.peakAt), capacityHalfLife)
+	}
+	return peak, tx + rx
+}
+
 func (c *clone) resetStats(now time.Time) {
 	c.txBytes.Store(0)
 	c.rxBytes.Store(0)
 	c.totalConns.Store(0)
 	c.rateMu.Lock()
 	c.txBps, c.rxBps = 0, 0
+	c.peakBps, c.peakAt = 0, time.Time{}
 	c.lastTx, c.lastRx = 0, 0
 	c.lastSample = now
 	c.rateMu.Unlock()

@@ -72,6 +72,10 @@ type CloneConfig struct {
 type Config struct {
 	Strategy          string `json:"strategy"`
 	BalancerProfile   string `json:"balancerProfile"` // balanced | stable | unstable
+	// CapacityAwareBalancing makes adaptive/p2c scoring use each clone's observed
+	// peak throughput and current utilisation instead of the legacy short-term
+	// rate bonus. Off by default; applies live.
+	CapacityAwareBalancing bool `json:"capacityAwareBalancing"`
 	SocksHost         string `json:"socksHost"`
 	SocksPort         int    `json:"socksPort"`
 	HevSocksPort      int    `json:"hevSocksPort"`

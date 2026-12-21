@@ -38,6 +38,48 @@ const (
 	maxSkipReasons = 12
 )
 
+// Capacity-aware scoring (Config.CapacityAwareBalancing). Throughput numbers are
+// bytes per second of tunnel traffic (tx+rx) observed on one clone.
+const (
+	// capacityHalfLife is how fast a clone's remembered peak throughput fades,
+	// so a clone that got slower stops being preferred after a while.
+	capacityHalfLife = 5 * time.Minute
+
+	// capacityBonusMax is the largest score reduction (ms) for a high-capacity
+	// clone. The bonus follows peak/(peak+capacityHalfSat), so it keeps
+	// separating 30 KB/s from 150 KB/s clones instead of saturating at 30 KB/s.
+	capacityBonusMax = 1500.0
+	capacityHalfSat  = 64.0 * 1024
+
+	// utilizationPenaltyMax is the largest score increase (ms) for a clone that
+	// is currently running at its observed peak, so a new connection prefers a
+	// clone with spare headroom over one saturated by a big transfer.
+	utilizationPenaltyMax = 600.0
+
+	// minCapacityForUtil avoids penalising clones whose peak is just idle noise.
+	minCapacityForUtil = 8.0 * 1024
+)
+
+// capacityAdjustment returns the score delta (ms, negative is better) for a
+// clone with the given observed peak and current throughput.
+func capacityAdjustment(peak, current float64) float64 {
+	if peak <= 0 {
+		return 0
+	}
+	adj := -capacityBonusMax * peak / (peak + capacityHalfSat)
+	if peak >= minCapacityForUtil {
+		util := current / peak
+		if util < 0 {
+			util = 0
+		}
+		if util > 1 {
+			util = 1
+		}
+		adj += utilizationPenaltyMax * util * util
+	}
+	return adj
+}
+
 // Balancer profiles tune how strongly failures influence the adaptive score.
 const (
 	BalancerBalanced = "balanced"
@@ -63,6 +105,7 @@ type balancerTuning struct {
 	degradedPenalty float64 // ms added while the clone is degraded
 	rampPenalty     float64 // ms added right after recovery, fading to zero
 	failHalfLife    time.Duration
+	capacityAware   bool // use peak throughput and utilisation (Config.CapacityAwareBalancing)
 }
 
 func tuningFor(profile string) balancerTuning {
@@ -82,7 +125,10 @@ func (c *clone) tuning() balancerTuning {
 	if c.engine == nil {
 		return tuningFor(BalancerBalanced)
 	}
-	return tuningFor(c.engine.config().BalancerProfile)
+	cfg := c.engine.config()
+	t := tuningFor(cfg.BalancerProfile)
+	t.capacityAware = cfg.CapacityAwareBalancing
+	return t
 }
 
 func decayFactor(elapsed, halfLife time.Duration) float64 {
@@ -297,6 +343,7 @@ func (e *Engine) pickClone(exclude map[string]bool) *clone {
 	clones := e.cloneSliceLocked()
 	strategy := e.cfg.Strategy
 	profile := e.cfg.BalancerProfile
+	capacityAware := e.cfg.CapacityAwareBalancing
 	e.mu.Unlock()
 
 	if len(clones) == 0 {
@@ -307,7 +354,9 @@ func (e *Engine) pickClone(exclude map[string]bool) *clone {
 		e.noteDecision(strategy, profile, pools, nil, "no usable clone")
 		return nil
 	}
-	picked, reason := e.choose(strategy, tuningFor(profile), pools.candidates)
+	tuning := tuningFor(profile)
+	tuning.capacityAware = capacityAware
+	picked, reason := e.choose(strategy, tuning, pools.candidates)
 	e.noteDecision(strategy, profile, pools, picked, reason)
 	return picked
 }

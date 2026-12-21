@@ -172,6 +172,15 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 HorizontalDivider()
                 LabeledSwitch(
+                    title = "Capacity-aware scoring (experimental)",
+                    subtitle = "Adaptive and Power of two prefer clones with the highest observed speed and spare " +
+                        "headroom, and avoid a clone saturated by a big transfer. Applies live; turn off if it " +
+                        "behaves worse for you.",
+                    checked = settings.capacityAwareBalancing,
+                    onCheckedChange = { vm.setCapacityAwareBalancing(it) },
+                )
+                HorizontalDivider()
+                LabeledSwitch(
                     title = "Quick resolver probe on connect",
                     subtitle = "Probe unmeasured assigned resolvers briefly on the first connect so the first usable path appears sooner.",
                     checked = draft.quickResolverProbe,

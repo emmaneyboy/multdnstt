@@ -83,6 +83,11 @@ data class AppSettings(
     val strategy: String = "adaptive",
     /** balanced | stable | unstable: how strongly failures influence the adaptive score. */
     val balancerProfile: String = "balanced",
+    /**
+     * Experimental: adaptive/p2c scoring uses each clone's observed peak throughput and
+     * current utilisation, so new connections prefer fast clones with spare headroom.
+     */
+    val capacityAwareBalancing: Boolean = false,
     val mtu: Int = 1500,
     val socksPort: Int = 10808,
     val udpgwEnabled: Boolean = true,

@@ -54,6 +54,7 @@ data class EngineShare(
 data class EngineConfig(
     val strategy: String = "adaptive",
     val balancerProfile: String = "balanced",
+    val capacityAwareBalancing: Boolean = false,
     val socksHost: String = "127.0.0.1",
     val socksPort: Int = 10808,
     val hevSocksPort: Int = 10809,
