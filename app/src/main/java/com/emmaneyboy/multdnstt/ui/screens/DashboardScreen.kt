@@ -72,6 +72,7 @@ import com.emmaneyboy.multdnstt.util.formatCount
 import com.emmaneyboy.multdnstt.util.formatDuration
 import com.emmaneyboy.multdnstt.util.formatRate
 import com.emmaneyboy.multdnstt.util.formatRtt
+import com.emmaneyboy.multdnstt.util.stateLabel
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
 @Composable
@@ -391,7 +392,20 @@ fun DashboardScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(Modifier.size(10.dp).background(dot, CircleShape))
+                                Row(
+                                    modifier = Modifier.width(96.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(Modifier.size(10.dp).background(dot, CircleShape))
+                                    Text(
+                                        stateLabel(clone.state),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = dot,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         clone.name,
