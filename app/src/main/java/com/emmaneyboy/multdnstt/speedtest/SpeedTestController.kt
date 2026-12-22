@@ -9,8 +9,12 @@ import com.emmaneyboy.multdnstt.data.SpeedTestRepository
 import com.emmaneyboy.multdnstt.data.model.SpeedTestHistory
 import com.emmaneyboy.multdnstt.data.model.SpeedTestMode
 import com.emmaneyboy.multdnstt.data.model.SpeedTestResult
+import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
 import com.emmaneyboy.multdnstt.engine.EngineHolder
 import com.emmaneyboy.multdnstt.util.formatMbps
+import com.emmaneyboy.multdnstt.vpn.HevTunnel
+import com.emmaneyboy.multdnstt.vpn.VpnController
+import com.emmaneyboy.multdnstt.vpn.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,13 +80,18 @@ class SpeedTestController(
                 repository.ensureLoaded()
                 val prefs = repository.state.value.preferences
                 val factory = createFactory(mode)
+                val launch = if (mode == SpeedTestMode.TUNNEL) VpnController.activeLaunch else null
+                val linkMode = mode == SpeedTestMode.TUNNEL && launch?.remote != null
                 val snapshot = EngineHolder.snapshot()
                 val config = SpeedTestConfig(
                     mode = mode,
                     streams = prefs.streams,
                     durationSec = prefs.durationSec,
-                    strategy = snapshot?.strategy.orEmpty(),
-                    cloneCount = snapshot?.clones?.count { it.enabled } ?: 0,
+                    strategy = when {
+                        linkMode -> "shared link"
+                        else -> snapshot?.strategy.orEmpty()
+                    },
+                    cloneCount = if (linkMode) 0 else snapshot?.clones?.count { it.enabled } ?: 0,
                     network = networkLabel(),
                 )
 
@@ -91,7 +100,7 @@ class SpeedTestController(
                     monitor = launch {
                         while (isActive) {
                             delay(700L)
-                            if (EngineHolder.current() == null || !EngineHolder.isRunning()) {
+                            if (!vpnRouteAlive()) {
                                 if (runToken == token) {
                                     tunnelLost = true
                                     activeJob?.cancel()
@@ -147,7 +156,7 @@ class SpeedTestController(
             } catch (ce: CancellationException) {
                 if (runToken == token && !cancelledByUser) {
                     val message = if (tunnelLost) {
-                        "Tunnel disconnected - speed test cancelled"
+                        "VPN disconnected - speed test cancelled"
                     } else {
                         "Speed test cancelled"
                     }
@@ -194,36 +203,40 @@ class SpeedTestController(
 
     private fun createFactory(mode: SpeedTestMode): ConnectionFactory {
         if (mode == SpeedTestMode.DIRECT) return DirectConnectionFactory()
-        val snapshot = EngineHolder.snapshot()
-        if (EngineHolder.current() == null || snapshot?.running != true) {
-            throw IllegalStateException("Connect the VPN first, or switch to Direct mode")
+        if (VpnController.state.value !is VpnState.Connected) {
+            throw IllegalStateException("Connect the VPN first, or switch to Direct")
         }
-        val address = snapshot.socksAddr.trim().ifBlank {
-            "127.0.0.1:${appRepository.state.value.settings.socksPort}"
+        val launch = VpnController.activeLaunch
+            ?: throw IllegalStateException("VPN route is unavailable; reconnect the VPN")
+
+        // Link mode tunnels this device into another device's Hotshare SOCKS5
+        // endpoint. Dialing it with the same credentials exercises that active
+        // VPN connection from the device, without requiring a local engine.
+        launch.remote?.let { remote ->
+            return Socks5ConnectionFactory(
+                proxyHost = remote.host,
+                proxyPort = remote.port,
+                username = remote.username,
+                password = remote.password,
+            )
         }
-        val parsed = parseHostPort(address)
-            ?: throw IllegalStateException("Local SOCKS5 address is unavailable")
-        return Socks5ConnectionFactory(parsed.first, parsed.second)
+
+        if (EngineHolder.current() == null || !EngineHolder.isRunning()) {
+            throw IllegalStateException("VPN engine is not running; reconnect the VPN")
+        }
+        // Use the internal hev loopback listener rather than the public/share
+        // address so Hotshare bind/auth settings never affect the test path.
+        val port = launch.hevSocksPort.takeIf { it in 1..65535 }
+            ?: EngineConfigFactory.hevSocksPort(appRepository.state.value.settings.socksPort)
+        return Socks5ConnectionFactory("127.0.0.1", port)
     }
 
-    private fun parseHostPort(value: String): Pair<String, Int>? {
-        val trimmed = value.trim()
-        val host: String
-        val portText: String
-        if (trimmed.startsWith("[")) {
-            val end = trimmed.indexOf(']')
-            if (end <= 1 || end + 2 > trimmed.length || trimmed[end + 1] != ':') return null
-            host = trimmed.substring(1, end)
-            portText = trimmed.substring(end + 2)
-        } else {
-            val colon = trimmed.lastIndexOf(':')
-            if (colon <= 0 || colon == trimmed.length - 1) return null
-            host = trimmed.substring(0, colon)
-            portText = trimmed.substring(colon + 1)
-        }
-        val port = portText.toIntOrNull() ?: return null
-        if (port !in 1..65535) return null
-        return host to port
+    private fun vpnRouteAlive(): Boolean {
+        if (VpnController.state.value !is VpnState.Connected) return false
+        if (!HevTunnel.isRunning()) return false
+        val launch = VpnController.activeLaunch ?: return false
+        if (launch.remote != null) return true
+        return EngineHolder.current() != null && EngineHolder.isRunning()
     }
 
     private fun networkLabel(): String = runCatching {

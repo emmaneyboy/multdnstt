@@ -3,7 +3,7 @@ package com.emmaneyboy.multdnstt.data.model
 import kotlinx.serialization.Serializable
 
 enum class SpeedTestMode(val wire: String, val label: String) {
-    TUNNEL("tunnel", "Through tunnel"),
+    TUNNEL("tunnel", "Through VPN"),
     DIRECT("direct", "Direct"),
     ;
 

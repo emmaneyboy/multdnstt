@@ -55,6 +55,7 @@ import com.emmaneyboy.multdnstt.util.formatBytes
 import com.emmaneyboy.multdnstt.util.formatMbps
 import com.emmaneyboy.multdnstt.util.formatRtt
 import com.emmaneyboy.multdnstt.util.speedMbps
+import com.emmaneyboy.multdnstt.vpn.VpnState
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,7 +64,7 @@ import java.util.Locale
 fun SpeedTestScreen(vm: MainViewModel) {
     val state by vm.speedTestState.collectAsStateWithLifecycle()
     val history by vm.speedTestHistory.collectAsStateWithLifecycle()
-    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val vpnState by vm.vpnState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val prefs = history.preferences
@@ -71,7 +72,7 @@ fun SpeedTestScreen(vm: MainViewModel) {
     val live = state.live
     val result = state.result
     val running = state.running
-    val tunnelReady = telemetry.engine.running
+    val tunnelReady = vpnState is VpnState.Connected
     val results = history.results
 
     val accent = when (live.phase) {
@@ -89,7 +90,7 @@ fun SpeedTestScreen(vm: MainViewModel) {
         item {
             SectionCard(
                 title = "Speed test",
-                subtitle = "Latency, jitter, download and upload against Cloudflare",
+                subtitle = "Runs on this device against Cloudflare to measure your actual connection",
             ) {
                 Text(
                     "Test path",
@@ -104,11 +105,12 @@ fun SpeedTestScreen(vm: MainViewModel) {
                 Text(
                     when {
                         mode == SpeedTestMode.TUNNEL && tunnelReady ->
-                            "Measured through the local SOCKS5 proxy and your clones."
+                            "Running on this device through the active VPN tunnel, so results " +
+                                "reflect your actual VPN connection (not the exit server's own speed)."
                         mode == SpeedTestMode.TUNNEL ->
-                            "Tunnel is not running. Connect the VPN first or switch to Direct."
+                            "VPN is not connected. Connect the VPN first or switch to Direct."
                         else ->
-                            "Baseline without the tunnel, useful for comparison."
+                            "Running on this device without the VPN, as a baseline for comparison."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

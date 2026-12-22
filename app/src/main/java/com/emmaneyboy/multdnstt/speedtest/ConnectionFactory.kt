@@ -82,15 +82,21 @@ class DirectConnectionFactory : ConnectionFactory {
 }
 
 /**
- * Connection through the Go engine's local SOCKS5 listener. The target is sent
- * as DOMAINNAME (ATYP 3) so the exit resolves DNS instead of the device, and
- * the connection is protected from the TUN because the app package is
- * excluded from the VPN.
+ * Connection through the active VPN's SOCKS5 path. In local mode this is the
+ * engine's loopback listener used by hev-socks5-tunnel; in link mode it is the
+ * remote Hotshare SOCKS5 proxy with optional RFC 1929 authentication. The
+ * target is sent as DOMAINNAME (ATYP 3) so the VPN exit resolves DNS instead of
+ * the device, and the connection is protected from the TUN because the app
+ * package is excluded from the VPN.
  */
 class Socks5ConnectionFactory(
     private val proxyHost: String,
     private val proxyPort: Int,
+    private val username: String = "",
+    private val password: String = "",
 ) : ConnectionFactory {
+
+    private val hasAuth: Boolean get() = username.isNotEmpty() || password.isNotEmpty()
 
     override fun openTls(host: String, port: Int, timeoutMs: Int, tracker: SocketTracker): Socket {
         val raw = Socket()
@@ -111,15 +117,19 @@ class Socks5ConnectionFactory(
         val out: OutputStream = socket.getOutputStream()
         val input = DataInputStream(socket.getInputStream())
 
-        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        val methods = if (hasAuth) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00)
+        out.write(methods)
         out.flush()
         val greeting = ByteArray(2)
         input.readFully(greeting)
         if (greeting[0].toInt() != 0x05) {
             throw IOException("SOCKS5 proxy returned version ${greeting[0]}")
         }
-        if (greeting[1].toInt() != 0x00) {
-            throw IOException("SOCKS5 proxy requires authentication (method ${greeting[1]})")
+        when (val method = greeting[1].toInt() and 0xFF) {
+            0x00 -> Unit
+            0x02 -> authenticate(out, input)
+            0xFF -> throw IOException("SOCKS5 proxy rejected the offered authentication methods")
+            else -> throw IOException("SOCKS5 proxy selected unsupported authentication method $method")
         }
 
         val hostBytes = host.toByteArray(Charsets.US_ASCII)
@@ -155,6 +165,27 @@ class Socks5ConnectionFactory(
             }
             0x04 -> skip(input, 16 + 2)
             else -> throw IOException("SOCKS5 proxy returned an unknown address type")
+        }
+    }
+
+    private fun authenticate(out: OutputStream, input: DataInputStream) {
+        if (!hasAuth) throw IOException("SOCKS5 proxy requires authentication")
+        val user = username.toByteArray(Charsets.UTF_8)
+        val pass = password.toByteArray(Charsets.UTF_8)
+        if (user.size > 255 || pass.size > 255) {
+            throw IOException("SOCKS5 credentials must be 255 bytes or shorter")
+        }
+        out.write(byteArrayOf(0x01, user.size.toByte(), pass.size.toByte()))
+        out.write(user)
+        out.write(pass)
+        out.flush()
+        val reply = ByteArray(2)
+        input.readFully(reply)
+        if (reply[0].toInt() != 0x01) {
+            throw IOException("SOCKS5 proxy returned a malformed authentication reply")
+        }
+        if (reply[1].toInt() != 0x00) {
+            throw IOException("SOCKS5 authentication failed (status ${reply[1].toInt() and 0xFF})")
         }
     }
 

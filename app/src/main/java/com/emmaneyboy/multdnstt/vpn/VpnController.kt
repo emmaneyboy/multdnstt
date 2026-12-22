@@ -54,9 +54,20 @@ object VpnController {
     private val _state = MutableStateFlow<VpnState>(VpnState.Disconnected)
     val state: StateFlow<VpnState> = _state.asStateFlow()
 
+    /**
+     * Launch parameters for the currently active VPN session. Kept so
+     * device-side tools such as the speed test can reuse the exact VPN route
+     * (local engine loopback or a remote Hotshare SOCKS link) instead of
+     * measuring a separate path.
+     */
+    @Volatile
+    var activeLaunch: VpnLaunch? = null
+        private set
+
     fun prepare(context: Context): Intent? = VpnService.prepare(context)
 
     fun start(context: Context, launch: VpnLaunch) {
+        activeLaunch = launch
         _state.value = VpnState.Connecting
         val intent = Intent(context, MultDnsttVpnService::class.java).apply {
             action = MultDnsttVpnService.ACTION_START
@@ -93,5 +104,8 @@ object VpnController {
 
     fun report(state: VpnState) {
         _state.value = state
+        if (state is VpnState.Disconnected || state is VpnState.Error) {
+            activeLaunch = null
+        }
     }
 }

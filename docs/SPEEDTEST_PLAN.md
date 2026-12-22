@@ -6,19 +6,26 @@ piece lives.
 ## 1. Goal
 
 Add a built-in speedtest to Multdnstt that measures latency, jitter, download
-and upload against Cloudflare, either:
+and upload against Cloudflare from **the user's device**, either:
 
-- **Through tunnel** — through the Go engine's local SOCKS5 listener so traffic
-  uses the clones and balancer, matching real app traffic.
-- **Direct** — a baseline without the tunnel.
+- **Through VPN** — on this device through the active VPN connection, so the
+  result describes the user's actual VPN path (device → tunnel → exit →
+  Cloudflare), not the exit server's own internet speed. In normal mode it uses
+  the engine's internal loopback SOCKS5 listener (`127.0.0.1:<hevSocksPort>`)
+  that hev-socks5-tunnel already uses, so Hotshare bind/auth settings cannot
+  interfere and no new dependency is required. In Hotshare **link mode** the
+  device tunnels through another device's SOCKS5 endpoint, so the speedtest
+  dials that same remote proxy with the link's credentials.
+- **Direct** — a baseline from the device without the VPN.
 
 The app package is excluded from the VPN (`addDisallowedApplication`), so
-ordinary sockets from the app bypass the TUN. Tunnel mode therefore dials the
-engine's local SOCKS5 proxy (`EngineSnapshot.socksAddr`, falling back to
-`127.0.0.1:<settings.socksPort>`) and asks the proxy to connect to
-`speed.cloudflare.com:443` with a SOCKS5 domain address so DNS is resolved at
-the tunnel exit. TLS uses the platform `SSLSocketFactory` with HTTPS endpoint
-identification. No new dependency is required.
+ordinary sockets from the app bypass the TUN. Tunnel mode therefore explicitly
+dials the active VPN's SOCKS5 ingress instead of opening a plain socket: the
+engine loopback listener in normal mode, or the remote SOCKS5 endpoint in link
+mode. The target is sent as a SOCKS5 domain address so DNS is resolved at the
+tunnel exit; TLS uses the platform `SSLSocketFactory` with HTTPS endpoint
+identification. The run is cancelled if the active VPN disconnects or its
+transport stops.
 
 Why not the Ookla Speedtest SDK: it needs a commercial license/key, adds
 megabytes to the APK, uses its own servers and telemetry, and cannot be routed
@@ -30,7 +37,7 @@ LibreSpeed or self-hosted backend later.
 New screen: **Tools → Network → Speed test**, also reachable from the
 Dashboard top bar.
 
-- Mode selector: `Through tunnel` / `Direct`.
+- Mode selector: `Through VPN` / `Direct`.
 - Animated circular gauge with current phase (Ping → Download → Upload),
   progress and live throughput.
 - Start / Cancel button; Cancel closes sockets immediately.
@@ -75,7 +82,7 @@ and can be swapped or extended.
 | --- | --- |
 | `data/model/SpeedTestModels.kt` | `SpeedTestMode`, preferences, result and history DTOs |
 | `data/SpeedTestRepository.kt` | Separate DataStore (`speedtest_store`) for preferences and history |
-| `speedtest/ConnectionFactory.kt` | Direct and SOCKS5 TLS dialers, `SocketTracker` for cancellation |
+| `speedtest/ConnectionFactory.kt` | Direct and SOCKS5 (optional auth) TLS dialers, `SocketTracker` for cancellation |
 | `speedtest/HttpWire.kt` | Minimal HTTP/1.1 client: headers, content-length, chunked bodies |
 | `speedtest/SpeedTestProvider.kt` | Provider interface, progress/result types, `pingStats` |
 | `speedtest/CloudflareProvider.kt` | Ping/download/upload workers with warmup and live sampling |
@@ -96,8 +103,9 @@ Wiring: `AppGraph.speedTestController`, `MainViewModel.speedTestState` /
   deadline or cancellation, unblocking blocked reads/writes.
 - `tracked {}` runs a watcher coroutine whose `finally` closes the tracker, so
   coroutine cancellation promptly aborts blocking network I/O.
-- A controller monitor polls `EngineHolder.isRunning()` every 700 ms in tunnel
-  mode and cancels the test if the engine stops.
+- A controller monitor polls the active VPN state every 700 ms in tunnel mode
+  and cancels the test if the VPN disconnects, the TUN stops, or (local mode)
+  the engine stops. This covers both local-engine and remote-link sessions.
 - Only one test runs at a time; the controller rejects overlapping starts.
 - Error messages from phases are joined into `result.error`; `partial=true`.
 
