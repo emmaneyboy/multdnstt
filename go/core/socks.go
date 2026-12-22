@@ -11,6 +11,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -68,6 +69,10 @@ type socksServer struct {
 	bindErr     string
 	udpConn     *net.UDPConn
 	sem         chan struct{}
+
+	// Rate limiting for the stale mapped-DNS refusal log.
+	staleLogAt      atomic.Int64
+	staleSuppressed atomic.Int64
 
 	ctx       context.Context
 	wg        sync.WaitGroup
@@ -476,6 +481,14 @@ func writeSocksReply(w io.Writer, rep byte, ip net.IP, port int) error {
 
 func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error {
 	target := net.JoinHostPort(host, strconv.Itoa(port))
+	// Refuse addresses that only existed in hev's mapped-DNS pool right away.
+	// Dialling them just holds a tunnel channel until the connect timeout, and an
+	// immediate refusal lets the app drop its stale address and look it up again.
+	if reason, stale := s.eng.config().staleMappedDNSTarget(host); stale {
+		_ = writeSocksReply(conn, socksRepConnRefused, nil, 0)
+		s.logStaleMapped(target, reason)
+		return nil
+	}
 	// Negotiation is already done; the dial may legitimately take longer than
 	// the handshake budget on a DNS tunnel, so clear the deadline first.
 	_ = conn.SetDeadline(time.Time{})
@@ -501,6 +514,19 @@ func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error 
 	_ = conn.SetDeadline(time.Time{})
 	pipeConns(conn, upstream)
 	return nil
+}
+
+// logStaleMapped logs the first refusal and then at most one summary line per
+// 30 seconds, because a single stale app can retry dozens of times a second.
+func (s *socksServer) logStaleMapped(target, reason string) {
+	now := time.Now().UnixNano()
+	last := s.staleLogAt.Load()
+	if now-last < int64(30*time.Second) || !s.staleLogAt.CompareAndSwap(last, now) {
+		s.staleSuppressed.Add(1)
+		return
+	}
+	suppressed := s.staleSuppressed.Swap(0)
+	s.eng.logs.warnf("socks", "refused connect to %s: %s (an app is reusing an address from before the last VPN restart; restart that app). %d similar refusals suppressed", target, reason, suppressed)
 }
 
 func (s *socksServer) handleUDPAssociate(conn net.Conn) error {

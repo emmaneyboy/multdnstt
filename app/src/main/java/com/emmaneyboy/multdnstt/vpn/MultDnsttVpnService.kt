@@ -68,10 +68,13 @@ class MultDnsttVpnService : VpnService() {
 
         // Mapped DNS: hev answers these queries locally with fake IPs from
         // MAPDNS_NETWORK and forwards the hostnames to the SOCKS server.
-        private const val MAPDNS_ADDRESS = "198.18.0.2"
+        internal const val MAPDNS_ADDRESS = "198.18.0.2"
         private const val MAPDNS_PORT = 53
         private const val MAPDNS_NETWORK = "100.64.0.0"
         private const val MAPDNS_NETMASK = "255.192.0.0"
+
+        /** MAPDNS_NETWORK/MAPDNS_NETMASK in CIDR form; sent to the engine so it can refuse stale pool addresses. */
+        internal const val MAPDNS_CIDR = "100.64.0.0/10"
         private const val MAPDNS_CACHE_SIZE = 10000
     }
 

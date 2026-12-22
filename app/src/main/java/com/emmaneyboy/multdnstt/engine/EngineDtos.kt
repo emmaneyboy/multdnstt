@@ -64,6 +64,8 @@ data class EngineConfig(
     val udpgwRemote: String = "127.0.0.1:7300",
     val stickyUdp: Boolean = true,
     val mappedDns: Boolean = false,
+    val mappedDnsNetwork: String = "100.64.0.0/10",
+    val mappedDnsAddress: String = "198.18.0.2",
     val keepAliveSeconds: Int = 10,
     val keepAliveTarget: String = "1.1.1.1:443",
     val utls: String = "default",

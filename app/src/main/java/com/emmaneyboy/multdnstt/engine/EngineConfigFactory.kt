@@ -6,6 +6,7 @@ import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
 import com.emmaneyboy.multdnstt.data.model.SshCipher
 import kotlinx.serialization.json.Json
+import com.emmaneyboy.multdnstt.vpn.MultDnsttVpnService
 
 /**
  * Turns the persisted UI state into the exact JSON document consumed by the Go
@@ -107,6 +108,8 @@ object EngineConfigFactory {
             udpgwPort = s.udpgwPort.coerceIn(1024, 65535),
             stickyUdp = s.stickyUdp,
             mappedDns = s.mappedDns,
+            mappedDnsNetwork = MultDnsttVpnService.MAPDNS_CIDR,
+            mappedDnsAddress = MultDnsttVpnService.MAPDNS_ADDRESS,
             keepAliveSeconds = s.keepAliveSeconds.coerceIn(10, 300),
             keepAliveTarget = s.keepAliveTarget.ifBlank { "1.1.1.1:443" },
             utls = s.utls.ifBlank { "default" },

@@ -85,6 +85,8 @@ type Config struct {
 	UdpGwRemote       string `json:"udpgwRemote"`
 	StickyUDP         bool   `json:"stickyUdp"`
 	MappedDns         bool   `json:"mappedDns"`
+	MappedDNSNetwork  string `json:"mappedDnsNetwork"` // CIDR of hev's mapped-DNS address pool
+	MappedDNSAddress  string `json:"mappedDnsAddress"` // address hev's mapped DNS listens on
 	KeepAliveSeconds  int    `json:"keepAliveSeconds"`
 	KeepAliveTarget   string `json:"keepAliveTarget"`
 	UTLS              string `json:"utls"` // default | none | uTLS distribution
