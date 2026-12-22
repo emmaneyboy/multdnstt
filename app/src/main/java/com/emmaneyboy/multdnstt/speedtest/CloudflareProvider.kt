@@ -21,10 +21,16 @@ import kotlinx.coroutines.withContext
 /**
  * Cloudflare speedtest backend.
  *
- * Endpoints (undocumented, best-effort):
- *  - GET  /__down?bytes=0          latency probe
- *  - GET  /__down?bytes=25000000   download payload
- *  - POST /__up                    upload sink
+ * Endpoints (documented in Cloudflare's Network Quality reference):
+ *  - GET  /__down?bytes=0            latency probe
+ *  - GET  /__down?bytes=250000000    download payload
+ *  - POST /__up?bytes=50000000       upload sink
+ *
+ * Cloudflare rate-limits large requests from clients that look like
+ * non-browser automation (HTTP 429). Native clients must send the speedtest
+ * page as `Referer` (and `Origin` on the POST). The parallel workers are
+ * spread over the documented `t0`..`t3.speed.cloudflare.com` hosts instead of
+ * opening every connection to the same hostname.
  */
 class CloudflareProvider(
     override val host: String = "speed.cloudflare.com",
@@ -43,6 +49,8 @@ class CloudflareProvider(
     ): PingResult = withContext(Dispatchers.IO) {
         tracked { tracker ->
             val rtts = mutableListOf<Double>()
+            val hosts = pingHosts()
+            var hostIndex = 0
             var socket: Socket? = null
             var wire: HttpWire? = null
             var lastError: String? = null
@@ -59,22 +67,28 @@ class CloudflareProvider(
                 for (index in 0 until total) {
                     var rtt: Double? = null
                     var attempt = 0
-                    while (rtt == null && attempt < 2) {
+                    while (rtt == null && attempt < hosts.size) {
                         attempt++
                         coroutineContext.ensureActive()
                         try {
                             if (socket == null || socket?.isClosed == true || wire == null) {
                                 closeConnection()
-                                val opened = factory.openTls(host, port, timeoutMs, tracker)
+                                val targetHost = hosts[hostIndex]
+                                val opened = factory.openTls(targetHost, port, timeoutMs, tracker)
                                 socket = opened
                                 wire = HttpWire(opened)
                             }
+                            val activeHost = hosts[hostIndex]
                             val activeWire = wire ?: throw IOException("No connection")
                             val started = System.nanoTime()
-                            activeWire.beginRequest("GET", LATENCY_PATH, baseHeaders(keepAlive = true))
+                            activeWire.beginRequest(
+                                "GET",
+                                LATENCY_PATH,
+                                baseHeaders(activeHost, keepAlive = true),
+                            )
                             val head = activeWire.readHead()
                             if (head.status !in 200..299) {
-                                throw IOException("HTTP ${head.status} from speed test server")
+                                throw statusError(head)
                             }
                             activeWire.drainBody(head)
                             rtt = (System.nanoTime() - started) / 1_000_000.0
@@ -84,13 +98,15 @@ class CloudflareProvider(
                         } catch (e: Exception) {
                             lastError = e.message ?: e.javaClass.simpleName
                             closeConnection()
+                            if (hosts.size > 1) {
+                                hostIndex = (hostIndex + 1) % hosts.size
+                            }
                         }
                     }
                     val measured = rtt
-                    if (measured != null) {
-                        rtts.add(measured)
-                        onProbe(index + 1, total)
-                    }
+                    if (measured == null) break
+                    rtts.add(measured)
+                    onProbe(index + 1, total)
                 }
             } finally {
                 closeConnection()
@@ -112,8 +128,8 @@ class CloudflareProvider(
         onProgress: (TransferProgress) -> Unit,
     ): ThroughputResult = withContext(Dispatchers.IO) {
         tracked { tracker ->
-            runTransfer(tracker, factory, streams, durationMs, warmupMs, timeoutMs, onProgress) { workerTracker, workerFactory, totalBytes, connectTimeout ->
-                downloadWorker(workerFactory, workerTracker, totalBytes, connectTimeout)
+            runTransfer(tracker, factory, streams, durationMs, warmupMs, timeoutMs, onProgress) { workerIndex, workerTracker, workerFactory, totalBytes, connectTimeout ->
+                downloadWorker(workerIndex, workerFactory, workerTracker, totalBytes, connectTimeout)
             }
         }
     }
@@ -127,28 +143,34 @@ class CloudflareProvider(
         onProgress: (TransferProgress) -> Unit,
     ): ThroughputResult = withContext(Dispatchers.IO) {
         tracked { tracker ->
-            runTransfer(tracker, factory, streams, durationMs, warmupMs, timeoutMs, onProgress) { workerTracker, workerFactory, totalBytes, connectTimeout ->
-                uploadWorker(workerFactory, workerTracker, totalBytes, connectTimeout)
+            runTransfer(tracker, factory, streams, durationMs, warmupMs, timeoutMs, onProgress) { workerIndex, workerTracker, workerFactory, totalBytes, connectTimeout ->
+                uploadWorker(workerIndex, workerFactory, workerTracker, totalBytes, connectTimeout)
             }
         }
     }
 
     private fun downloadWorker(
+        workerIndex: Int,
         factory: ConnectionFactory,
         tracker: SocketTracker,
         totalBytes: AtomicLong,
         timeoutMs: Int,
     ) {
+        val workerHost = workerHost(workerIndex)
         val buffer = ByteArray(64 * 1024)
         while (!tracker.isClosed) {
-            val socket = factory.openTls(host, port, timeoutMs, tracker)
+            val socket = factory.openTls(workerHost, port, timeoutMs, tracker)
             try {
                 socket.soTimeout = 0
                 val wire = HttpWire(socket)
-                wire.beginRequest("GET", DOWNLOAD_PATH, baseHeaders(keepAlive = false))
+                wire.beginRequest(
+                    "GET",
+                    DOWNLOAD_PATH,
+                    baseHeaders(workerHost, keepAlive = false),
+                )
                 val head = wire.readHead()
                 if (head.status !in 200..299) {
-                    throw IOException("HTTP ${head.status} from speed test server")
+                    throw statusError(head)
                 }
                 val body = wire.bodyStream(head)
                 var connectionBytes = 0L
@@ -170,16 +192,17 @@ class CloudflareProvider(
     }
 
     private fun uploadWorker(
+        workerIndex: Int,
         factory: ConnectionFactory,
         tracker: SocketTracker,
         totalBytes: AtomicLong,
         timeoutMs: Int,
     ) {
+        val workerHost = workerHost(workerIndex)
         val block = ByteArray(64 * 1024)
-        Random(0x5EED1234L).nextBytes(block)
-        val requestBytes = 8L * 1024L * 1024L
+        Random(0x5EED1234L + workerIndex).nextBytes(block)
         while (!tracker.isClosed) {
-            val socket = factory.openTls(host, port, timeoutMs, tracker)
+            val socket = factory.openTls(workerHost, port, timeoutMs, tracker)
             try {
                 socket.soTimeout = 0
                 val wire = HttpWire(socket)
@@ -187,14 +210,16 @@ class CloudflareProvider(
                     "POST",
                     UPLOAD_PATH,
                     baseHeaders(
+                        workerHost,
                         keepAlive = false,
+                        method = "POST",
                         extra = listOf(
                             "Content-Type" to "application/octet-stream",
-                            "Content-Length" to requestBytes.toString(),
+                            "Content-Length" to UPLOAD_BYTES.toString(),
                         ),
                     ),
                 )
-                var remaining = requestBytes
+                var remaining = UPLOAD_BYTES
                 while (remaining > 0L && !tracker.isClosed) {
                     val count = minOf(remaining, block.size.toLong()).toInt()
                     wire.write(block, 0, count)
@@ -205,7 +230,7 @@ class CloudflareProvider(
                     val head = wire.readHead()
                     wire.drainBody(head)
                     if (head.status !in 200..299) {
-                        throw IOException("HTTP ${head.status} from speed test server")
+                        throw statusError(head)
                     }
                 }
             } finally {
@@ -222,7 +247,7 @@ class CloudflareProvider(
         warmupMs: Long,
         timeoutMs: Int,
         onProgress: (TransferProgress) -> Unit,
-        worker: (SocketTracker, ConnectionFactory, AtomicLong, Int) -> Unit,
+        worker: (Int, SocketTracker, ConnectionFactory, AtomicLong, Int) -> Unit,
     ): ThroughputResult = coroutineScope {
         val totalBytes = AtomicLong(0L)
         val firstError = AtomicReference<String?>(null)
@@ -232,10 +257,10 @@ class CloudflareProvider(
         val warmupNs = warmupMs.coerceIn(0L, durationMs.coerceAtLeast(1000L) - 500L)
             .coerceAtLeast(0L) * 1_000_000L
 
-        val workers = List(count) {
+        val workers = List(count) { workerIndex ->
             async(Dispatchers.IO) {
                 try {
-                    worker(tracker, factory, totalBytes, timeoutMs)
+                    worker(workerIndex, tracker, factory, totalBytes, timeoutMs)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
@@ -338,17 +363,36 @@ class CloudflareProvider(
     }
 
     private fun baseHeaders(
+        requestHost: String,
         keepAlive: Boolean,
+        method: String = "GET",
         extra: List<Pair<String, String>> = emptyList(),
     ): List<Pair<String, String>> {
-        val headers = ArrayList<Pair<String, String>>(5 + extra.size)
-        headers.add("Host" to host)
+        val headers = ArrayList<Pair<String, String>>(7 + extra.size)
+        headers.add("Host" to requestHost)
         headers.add("User-Agent" to userAgent)
         headers.add("Accept" to "*/*")
+        headers.add("Referer" to REFERER)
+        if (method != "GET") headers.add("Origin" to ORIGIN)
         headers.add("Cache-Control" to "no-store")
         headers.add("Connection" to if (keepAlive) "keep-alive" else "close")
         headers.addAll(extra)
         return headers
+    }
+
+    private fun pingHosts(): List<String> =
+        if (host == DEFAULT_HOST) listOf(DEFAULT_HOST) + PARALLEL_HOSTS else listOf(host)
+
+    private fun workerHost(workerIndex: Int): String =
+        if (host == DEFAULT_HOST) {
+            PARALLEL_HOSTS[workerIndex % PARALLEL_HOSTS.size]
+        } else {
+            host
+        }
+
+    private fun statusError(head: HttpResponseHead): IOException = when (head.status) {
+        429 -> IOException("HTTP 429: speed test server rate-limited this connection")
+        else -> IOException("HTTP ${head.status} from speed test server")
     }
 
     /**
@@ -373,8 +417,18 @@ class CloudflareProvider(
     }
 
     private companion object {
+        const val DEFAULT_HOST = "speed.cloudflare.com"
+        const val REFERER = "https://speed.cloudflare.com/"
+        const val ORIGIN = "https://speed.cloudflare.com"
+        val PARALLEL_HOSTS = listOf(
+            "t0.speed.cloudflare.com",
+            "t1.speed.cloudflare.com",
+            "t2.speed.cloudflare.com",
+            "t3.speed.cloudflare.com",
+        )
         const val LATENCY_PATH = "/__down?bytes=0"
-        const val DOWNLOAD_PATH = "/__down?bytes=25000000"
-        const val UPLOAD_PATH = "/__up"
+        const val DOWNLOAD_PATH = "/__down?bytes=250000000"
+        const val UPLOAD_BYTES = 50_000_000L
+        const val UPLOAD_PATH = "/__up?bytes=50000000"
     }
 }

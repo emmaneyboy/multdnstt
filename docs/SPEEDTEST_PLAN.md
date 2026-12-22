@@ -50,20 +50,24 @@ than fixed-size:
 1. **Ping/jitter** — 8 sequential `GET /__down?bytes=0` requests on a warm
    keep-alive TLS connection. Jitter is the mean absolute difference between
    consecutive RTTs. Failed probes are retried once; connection setup is not
-   included in RTT.
-2. **Download** — N parallel streams `GET /__down?bytes=25000000`. The first
-   1 s is warmup and excluded from the score. Reads use 64 KB buffers; only
-   payload bytes count; sockets are closed at the deadline.
-3. **Upload** — N parallel streams `POST /__up` sending incompressible 64 KB
-   blocks (8 MB per request, restarted as needed) for the duration. Only bytes
-   successfully written+flushed count.
+   included in RTT. On HTTP 429 or a host failure the probe rotates through
+   `speed.cloudflare.com` and `t0`–`t3.speed.cloudflare.com`.
+2. **Download** — N parallel streams `GET /__down?bytes=250000000`, spread over
+   the documented `t0`–`t3.speed.cloudflare.com` hosts. The first 1 s is
+   warmup and excluded from the score. Reads use 64 KB buffers; only payload
+   bytes count; sockets are closed at the deadline.
+3. **Upload** — N parallel streams `POST /__up?bytes=50000000` sending
+   incompressible 64 KB blocks. Only bytes successfully written+flushed count.
 4. **Finish** — partial results are kept if one phase fails. If download
    produces no data, upload is skipped and the error is reported. Failed runs
    are not written to history unless some throughput was measured.
 
 Provider: `https://speed.cloudflare.com` (anycast edge near the exit IP).
-Endpoints and limits are undocumented, so the provider is behind an interface
-(`SpeedTestProvider`) and can be swapped or extended.
+Requests send `Referer: https://speed.cloudflare.com/` and `Origin` on POST,
+because Cloudflare returns HTTP 429 to large non-browser requests without
+those headers. A single large download/upload request per worker avoids
+reconnect bursts. The provider is behind an interface (`SpeedTestProvider`)
+and can be swapped or extended.
 
 ## 4. Code map
 
@@ -117,8 +121,9 @@ to `LogRepository` under the `speedtest` scope.
 
 ## 8. Risks and future work
 
-- Cloudflare public endpoints are undocumented/rate-limited; add a fallback
-  provider if needed.
+- Cloudflare still rate-limits aggressive clients; the provider now uses
+  parallel hosts and required headers, but a LibreSpeed/self-hosted fallback
+  provider may be needed if 429 persists.
 - Tunnel tests saturate the connection; they are never automatic.
 - Upload byte accounting measures bytes handed to the local socket stack, which
   can slightly over-report at very low bandwidth due to send buffering.
