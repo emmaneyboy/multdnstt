@@ -202,6 +202,9 @@ jobs:
           grep -q "gradle-${GRADLE_VERSION}-bin.zip" gradle/wrapper/gradle-wrapper.properties
           echo "Gradle ${GRADLE_VERSION} wrapper generated without project configuration."
 
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
       - name: Compile debug APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 

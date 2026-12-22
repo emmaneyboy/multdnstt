@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +47,8 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToolRow(Icons.Filled.BugReport, "Diagnostics", "Per-clone and per-resolver RTT", Routes.DIAGNOSTICS, onNavigate)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ToolRow(Icons.Filled.Speed, "Speed test", "Latency, download and upload through the tunnel", Routes.SPEEDTEST, onNavigate)
             }
         }
         item {

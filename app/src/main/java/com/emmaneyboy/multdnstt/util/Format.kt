@@ -20,6 +20,20 @@ fun formatRate(bytesPerSecond: Double): String {
     return formatBytes(bytesPerSecond.toLong()) + "/s"
 }
 
+/** Converts a byte-per-second rate to megabits per second (decimal). */
+fun speedMbps(bytesPerSecond: Double): Double =
+    if (bytesPerSecond <= 0.0) 0.0 else bytesPerSecond * 8.0 / 1_000_000.0
+
+fun formatMbps(bytesPerSecond: Double): String {
+    val mbps = speedMbps(bytesPerSecond)
+    if (mbps <= 0.0) return "0 Mbps"
+    return if (mbps >= 1.0) {
+        String.format(Locale.US, "%.2f Mbps", mbps)
+    } else {
+        String.format(Locale.US, "%.0f kbps", mbps * 1000.0)
+    }
+}
+
 fun formatDuration(millis: Long): String {
     if (millis <= 0) return "—"
     val totalSeconds = millis / 1000

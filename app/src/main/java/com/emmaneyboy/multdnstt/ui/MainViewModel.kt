@@ -12,6 +12,7 @@ import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
 import com.emmaneyboy.multdnstt.data.model.ShareSettings
+import com.emmaneyboy.multdnstt.data.model.SpeedTestMode
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
@@ -58,6 +59,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val vpnState = VpnController.state
     val telemetry = TelemetryManager.telemetry
     val logs = LogRepository.lines
+
+    private val speedTest = AppGraph.speedTestController(application)
+    val speedTestState = speedTest.state
+    val speedTestHistory = speedTest.history
 
     private val _speedHistory = MutableStateFlow<List<SpeedSample>>(emptyList())
     /** Rolling per-second download/upload samples; cleared whenever the VPN is not connected. */
@@ -886,4 +891,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    // ---------------------------------------------------------------------
+    // speedtest
+    // ---------------------------------------------------------------------
+
+    fun startSpeedTest(mode: SpeedTestMode) = speedTest.start(mode)
+
+    fun cancelSpeedTest() = speedTest.cancel()
+
+    fun setSpeedTestMode(mode: SpeedTestMode) = speedTest.setMode(mode)
+
+    fun setSpeedTestStreams(streams: Int) = speedTest.setStreams(streams)
+
+    fun setSpeedTestDuration(seconds: Int) = speedTest.setDuration(seconds)
+
+    fun clearSpeedTestHistory() = speedTest.clearHistory()
 }

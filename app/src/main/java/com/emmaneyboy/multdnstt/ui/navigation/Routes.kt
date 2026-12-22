@@ -9,6 +9,7 @@ object Routes {
     const val HOTSHARE = "hotshare"
     const val SPLIT = "split"
     const val DIAGNOSTICS = "diagnostics"
+    const val SPEEDTEST = "speedtest"
     const val SETTINGS = "settings"
     const val LOGS = "logs"
 
@@ -23,6 +24,7 @@ object Routes {
         HOTSHARE -> "Hotshare"
         SPLIT -> "Split tunneling"
         DIAGNOSTICS -> "Diagnostics"
+        SPEEDTEST -> "Speed test"
         SETTINGS -> "Settings"
         LOGS -> "Live logs"
         else -> "Multdnstt"

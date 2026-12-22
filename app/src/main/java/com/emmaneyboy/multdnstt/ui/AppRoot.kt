@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,6 +54,7 @@ import com.emmaneyboy.multdnstt.ui.screens.MoreScreen
 import com.emmaneyboy.multdnstt.ui.screens.ProfilesScreen
 import com.emmaneyboy.multdnstt.ui.screens.ResolversScreen
 import com.emmaneyboy.multdnstt.ui.screens.SettingsScreen
+import com.emmaneyboy.multdnstt.ui.screens.SpeedTestScreen
 import com.emmaneyboy.multdnstt.ui.screens.SplitTunnelScreen
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
@@ -143,6 +145,9 @@ fun AppRoot(
                         IconButton(onClick = { navigate(Routes.DIAGNOSTICS) }) {
                             Icon(Icons.Filled.NetworkCheck, contentDescription = "Ping test")
                         }
+                        IconButton(onClick = { navigate(Routes.SPEEDTEST) }) {
+                            Icon(Icons.Filled.Speed, contentDescription = "Speed test")
+                        }
                     }
                     if (route == Routes.DASHBOARD || route == Routes.MORE) {
                         IconButton(onClick = { navigate(Routes.LOGS) }) {
@@ -198,6 +203,7 @@ fun AppRoot(
             composable(Routes.MORE) { MoreScreen(onNavigate = navigate) }
             composable(Routes.SPLIT) { SplitTunnelScreen(vm) }
             composable(Routes.DIAGNOSTICS) { DiagnosticsScreen(vm) }
+            composable(Routes.SPEEDTEST) { SpeedTestScreen(vm) }
             composable(Routes.SETTINGS) { SettingsScreen(vm) }
             composable(Routes.LOGS) { LogsScreen(vm) }
         }
