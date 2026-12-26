@@ -304,6 +304,7 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAdd
 			continue
 		}
 		c.txBytes.Add(int64(len(payload)))
+		c.touchTraffic()
 		m.mu.Lock()
 		m.datagrams++
 		m.mu.Unlock()
@@ -318,6 +319,7 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAdd
 func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []byte, client *net.UDPAddr) {
 	if c := m.eng.cloneByID(cloneID); c != nil {
 		c.rxBytes.Add(int64(len(payload)))
+		c.touchTraffic()
 	}
 	m.eng.deliverUDP(src, payload, client)
 }

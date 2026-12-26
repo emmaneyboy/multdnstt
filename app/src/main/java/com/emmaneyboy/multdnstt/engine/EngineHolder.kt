@@ -3,51 +3,88 @@ package com.emmaneyboy.multdnstt.engine
 import com.emmaneyboy.multdnstt.core.Core
 import com.emmaneyboy.multdnstt.core.Engine
 import com.emmaneyboy.multdnstt.core.SocketProtector
+import com.emmaneyboy.multdnstt.data.LogRepository
 import kotlinx.serialization.json.Json
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
- * Owns the single gomobile Engine instance. All methods are safe to call from
- * IO dispatchers; nothing here blocks the main thread on purpose.
+ * Owns the single gomobile Engine instance. All lifecycle transitions are
+ * serialised; read-only telemetry calls use the volatile current reference so
+ * UI polling never blocks a start/stop on the main thread.
  */
 object EngineHolder {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val lifecycle = ReentrantLock()
 
-    private val lock = Any()
+    @Volatile
     private var engine: Engine? = null
 
-    fun current(): Engine? = synchronized(lock) { engine }
+    fun current(): Engine? = engine
 
+    private fun dispose(target: Engine) {
+        runCatching { target.stop() }
+        runCatching { target.close() }
+    }
+
+    /**
+     * Deliberate full engine start/restart. The replacement Engine object and
+     * its socket protector are constructed before the old engine is stopped, so
+     * an invalid configuration never drops a running tunnel. The old engine
+     * releases its fixed SOCKS/hev listener ports immediately before the
+     * replacement starts binding them, and is restarted if the replacement
+     * cannot come up. Normal clone reconnects use [reconnectAll] instead.
+     */
     @Throws(Exception::class)
-    fun start(configJson: String, protector: SocketProtector): Engine {
-        val previous = synchronized(lock) {
-            val old = engine
-            engine = null
-            old
-        }
-        previous?.let { runCatching { it.stop() }; runCatching { it.close() } }
-
+    fun start(configJson: String, protector: SocketProtector): Engine = lifecycle.withLock {
         val created = Core.newEngine(configJson)
-        created.setProtector(protector)
         try {
-            created.start()
+            created.setProtector(protector)
         } catch (t: Throwable) {
             runCatching { created.close() }
             throw t
         }
-        synchronized(lock) { engine = created }
-        return created
+        val previous = engine
+        if (previous != null) {
+            // Both engines bind the same fixed SOCKS port, so the old one must
+            // release it first. It stays reachable for rollback until the new
+            // engine has started successfully.
+            runCatching { previous.stop() }
+        }
+        try {
+            created.start()
+        } catch (t: Throwable) {
+            runCatching { created.close() }
+            if (previous != null) {
+                runCatching { previous.start() }
+            }
+            throw t
+        }
+        engine = created
+        previous?.let { old ->
+            runCatching { old.close() }
+        }
+        created
     }
 
     fun stop() {
-        val toStop = synchronized(lock) {
+        lifecycle.withLock {
             val old = engine
             engine = null
-            old
+            old?.let { dispose(it) }
         }
-        toStop ?: return
-        runCatching { toStop.stop() }
-        runCatching { toStop.close() }
+    }
+
+    /**
+     * Rebuilds clone transports inside the existing engine. This never stops
+     * the engine, the VPN service or the Android TUN device.
+     */
+    fun reconnectAll(): Boolean = lifecycle.withLock {
+        val e = engine ?: return@withLock false
+        return@withLock runCatching { e.reconnectAll() }
+            .onFailure { LogRepository.local("warn", "engine", "clone reconnect request failed: ${it.message}") }
+            .isSuccess
     }
 
     fun isRunning(): Boolean = current()?.isRunning() ?: false
@@ -70,16 +107,18 @@ object EngineHolder {
     }
 
     fun notifyNetworkChange() {
-        current()?.let { runCatching { it.notifyNetworkChange() } }
+        lifecycle.withLock {
+            current()?.let { runCatching { it.notifyNetworkChange() } }
+        }
     }
 
-    fun updateConfig(configJson: String): ReconcileReport? {
-        val e = current() ?: return null
-        return runCatching {
+    fun updateConfig(configJson: String): ReconcileReport? = lifecycle.withLock {
+        val e = engine ?: return@withLock null
+        return@withLock runCatching {
             val raw = e.updateConfig(configJson)
             json.decodeFromString(ReconcileReport.serializer(), raw)
         }.onFailure {
-            com.emmaneyboy.multdnstt.data.LogRepository.local("error", "engine", "reconcile failed: ${it.message}")
+            LogRepository.local("error", "engine", "reconcile failed: ${it.message}")
         }.getOrNull()
     }
 
@@ -90,8 +129,8 @@ object EngineHolder {
         }.getOrNull()
     }
 
-    fun recoverClone(id: String): Boolean {
-        val e = current() ?: return false
-        return runCatching { e.recoverClone(id) }.getOrDefault(false)
+    fun recoverClone(id: String): Boolean = lifecycle.withLock {
+        val e = engine ?: return@withLock false
+        return@withLock runCatching { e.recoverClone(id) }.getOrDefault(false)
     }
 }

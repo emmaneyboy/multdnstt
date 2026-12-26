@@ -39,13 +39,18 @@ type resolverStats struct {
 type resolverPool struct {
 	eng *Engine
 
-	mu    sync.Mutex
-	stats map[string]*resolverStats
-	order []string
+	mu        sync.Mutex
+	stats     map[string]*resolverStats
+	order     []string
+	lastNudge map[string]time.Time
 }
 
 func newResolverPool(e *Engine) *resolverPool {
-	return &resolverPool{eng: e, stats: map[string]*resolverStats{}}
+	return &resolverPool{
+		eng:       e,
+		stats:     map[string]*resolverStats{},
+		lastNudge: map[string]time.Time{},
+	}
 }
 
 func resolverKey(r ResolverConfig) string {
@@ -94,12 +99,15 @@ func (p *resolverPool) setActive(key string, delta int) {
 
 func (p *resolverPool) recordSuccess(key string, rtt time.Duration) {
 	now := time.Now()
-	ms := float64(rtt.Microseconds()) / 1000.0
-	if ms < 1 {
-		ms = 1
-	}
-	if ms > 60000 {
-		ms = 60000
+	ms := 0.0
+	if rtt > 0 {
+		ms = float64(rtt.Microseconds()) / 1000.0
+		if ms < 1 {
+			ms = 1
+		}
+		if ms > 60000 {
+			ms = 60000
+		}
 	}
 	p.mu.Lock()
 	st := p.stats[key]
@@ -107,11 +115,13 @@ func (p *resolverPool) recordSuccess(key string, rtt time.Duration) {
 		p.mu.Unlock()
 		return
 	}
-	if !st.hasRTT {
-		st.rttMs = ms
-		st.hasRTT = true
-	} else {
-		st.rttMs = st.rttMs*0.7 + ms*0.3
+	if rtt > 0 {
+		if !st.hasRTT {
+			st.rttMs = ms
+			st.hasRTT = true
+		} else {
+			st.rttMs = st.rttMs*0.7 + ms*0.3
+		}
 	}
 	st.successes++
 	st.consecutiveFailures = 0
@@ -140,7 +150,11 @@ func (p *resolverPool) recordFailure(key string, err error, timeout bool) {
 	st.consecutiveFailures++
 	st.lastError = err.Error()
 	st.lastFailure = now
-	if st.consecutiveFailures >= 2 || (timeout && st.consecutiveFailures >= 1) {
+	// A single failed probe is common during a network transition, sleep/resume
+	// or TUN route change. Resolver health is only reported as degraded after
+	// two consecutive failures; one failure still lowers the selection score so
+	// new sessions prefer other resolvers.
+	if st.consecutiveFailures >= 2 {
 		cd := 15 * time.Second
 		if timeout {
 			cd = 20 * time.Second
@@ -227,12 +241,47 @@ func (p *resolverPool) stateLocked(st *resolverStats, now time.Time) string {
 		return "unavailable"
 	}
 	if now.Before(st.cooldownUntil) ||
-		st.consecutiveFailures >= 1 ||
+		st.consecutiveFailures >= 2 ||
 		st.softFailures >= 2 ||
-		(samples > 0 && float64(st.failures)/float64(samples) > 0.35 && st.successes < 3) {
+		(samples >= 4 && float64(st.failures)/float64(samples) > 0.35 && st.successes < 3) {
 		return "degraded"
 	}
 	return "healthy"
+}
+
+func (p *resolverPool) hasDegraded() bool {
+	if p == nil {
+		return false
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, st := range p.stats {
+		if st == nil {
+			continue
+		}
+		if st.consecutiveFailures > 0 || st.softFailures > 0 || now.Before(st.cooldownUntil) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *resolverPool) allowNudge(cloneID string, window time.Duration) bool {
+	if p == nil || cloneID == "" {
+		return false
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastNudge == nil {
+		p.lastNudge = map[string]time.Time{}
+	}
+	if last, ok := p.lastNudge[cloneID]; ok && now.Sub(last) < window {
+		return false
+	}
+	p.lastNudge[cloneID] = now
+	return true
 }
 
 func (p *resolverPool) snapshotLocked(st *resolverStats, now time.Time) ResolverSnapshot {
@@ -411,15 +460,19 @@ func (p *resolverPool) quickChoose(ctx context.Context, e *Engine, c *clone) *Re
 
 func (p *resolverPool) startProbeLoop(ctx context.Context) {
 	go func() {
-		p.probeDue(ctx, 4)
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				p.probeDue(ctx, 2)
+			case <-timer.C:
+				p.probeDue(ctx, 4)
+				interval := 20 * time.Second
+				if p.hasDegraded() {
+					interval = 5 * time.Second
+				}
+				timer.Reset(interval)
 			}
 		}
 	}()
@@ -430,6 +483,10 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 		return
 	}
 	now := time.Now()
+	minGap := 5 * time.Second
+	if p.hasDegraded() {
+		minGap = 3 * time.Second
+	}
 	type candidate struct {
 		r    ResolverConfig
 		rank int
@@ -442,7 +499,7 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 		if st == nil {
 			continue
 		}
-		if !st.lastProbe.IsZero() && now.Sub(st.lastProbe) < 15*time.Second {
+		if !st.lastProbe.IsZero() && now.Sub(st.lastProbe) < minGap {
 			continue
 		}
 		state := p.stateLocked(st, now)
@@ -492,9 +549,15 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 					return
 				}
 				p.recordProbe(key, 0, err, isTimeoutError(err, probeCtx))
+				if p.eng != nil {
+					p.eng.onResolverProbed(r, false)
+				}
 				return
 			}
 			p.recordProbe(key, time.Since(start), nil, false)
+			if p.eng != nil {
+				p.eng.onResolverProbed(r, true)
+			}
 		}(r)
 	}
 	wg.Wait()

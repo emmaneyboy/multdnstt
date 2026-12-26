@@ -391,12 +391,54 @@ func (e *Engine) rebindUDPGW() {
 	e.logs.infof("engine", "udpgw bridge reconfigured")
 }
 
+// onResolverProbed wakes clones that are waiting to connect when a fallback
+// resolver recovers, and logs a non-disruptive diagnostic when an active
+// tunnel uses a resolver whose background probe failed. Resolver probe
+// failures never tear down or reconnect an active healthy/degraded tunnel.
+func (e *Engine) onResolverProbed(res ResolverConfig, ok bool) {
+	if e == nil {
+		return
+	}
+	key := resolverKey(res)
+	for _, c := range e.cloneList() {
+		if !clonePoolContains(c.cfg.Resolvers, key) {
+			continue
+		}
+		c.mu.RLock()
+		sess := c.sess
+		state := c.state
+		c.mu.RUnlock()
+		if sess != nil {
+			if !ok && sess.resolverKey == key && (state == StateHealthy || state == StateDegraded) {
+				c.logEvent("debug", "resolver_probe_failed_tunnel_operational",
+					"resolver=%s state=%s action=none", res.Name, string(state))
+			}
+			continue
+		}
+		if ok && state != StateDisabled && state != StateStopped &&
+			e.resolvers != nil && e.resolvers.allowNudge(c.cfg.ID, 45*time.Second) {
+			c.requestReconnect("resolver_recovered", false)
+		}
+	}
+}
+
+func clonePoolContains(pool []ResolverConfig, key string) bool {
+	for _, r := range pool {
+		if resolverKey(r) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // NotifyNetworkChange is called from the Android ConnectivityManager callback.
-// Clones reconnect promptly instead of waiting for backoff timers.
+// Clones reconnect promptly instead of waiting for backoff timers. Repeated
+// callbacks are coalesced by each clone's reconnect gate so one network change
+// produces at most one reconnect cycle.
 func (e *Engine) NotifyNetworkChange() {
 	cfg := e.config()
 	if !cfg.AutoReconnect {
-		e.logs.infof("engine", "network change ignored (automatic reconnect disabled)")
+		e.logs.infof("engine", "network_change_ignored reason=auto_reconnect_disabled")
 		return
 	}
 	e.mu.Lock()
@@ -408,7 +450,28 @@ func (e *Engine) NotifyNetworkChange() {
 			nudged++
 		}
 	}
-	e.logs.infof("engine", "network change: nudging %d healthy clone(s) to reconnect", nudged)
+	e.logs.infof("engine", "event=network_change nudged=%d clones=%d auto_reconnect=true", nudged, len(clones))
+}
+
+// ReconnectAll asks every active clone to rebuild its transport without
+// touching the Android VpnService or recreating the TUN device. The request is
+// coalesced per clone, so a concurrent manual reconnect and network callback
+// cannot start overlapping reconnect cycles.
+func (e *Engine) ReconnectAll() {
+	e.mu.Lock()
+	clones := e.cloneSliceLocked()
+	running := e.running
+	e.mu.Unlock()
+	if !running {
+		return
+	}
+	n := 0
+	for _, c := range clones {
+		if c.requestReconnectForce("manual_reconnect") {
+			n++
+		}
+	}
+	e.logs.infof("engine", "event=manual_reconnect_requested clones=%d", n)
 }
 
 // ResetStats zeroes every traffic counter without touching active sessions.
@@ -572,10 +635,7 @@ func (e *Engine) dialViaAny(ctx context.Context, addr string) (net.Conn, *clone,
 			e.logs.debugf("socks", "clone %s could not reach %s: %v (trying next)", c.cfg.Name, addr, err)
 		} else {
 			c.noteFailure(err)
-			if key := c.currentResolverKey(); key != "" && e.resolvers != nil {
-				e.resolvers.recordSoftFailure(key, err)
-			}
-			e.logs.warnf("socks", "clone %s failed dial %s: %v (trying next)", c.cfg.Name, addr, err)
+			e.logs.warnf("socks", "clone %s failed dial %s: %v (trying next)", c.cfg.Name, addr, c.safeErrText(err))
 		}
 	}
 	if lastErr == nil {

@@ -281,7 +281,7 @@ jobs:
             dist/*.apk
             dist/*.aab
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

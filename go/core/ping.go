@@ -224,7 +224,7 @@ func pingClone(c *clone, target string, timeout time.Duration) PingClone {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	conn, err := c.dialRaw(ctx, target)
+	conn, err := c.dialRawTimeout(ctx, target, timeout)
 	if err != nil {
 		out.Error = err.Error()
 		return out
@@ -251,27 +251,22 @@ func uniqueResolvers(e *Engine) []ResolverConfig {
 	return out
 }
 
+// pingResolver performs a read-only diagnostic probe. It must not record
+// failures or successes into the resolver pool, because an operator-triggered
+// timeout is not proof that the resolver is unhealthy for active tunnels.
 func pingResolver(e *Engine, r ResolverConfig, timeout time.Duration) PingResolver {
 	out := PingResolver{ID: r.ID, Name: r.Name, Address: r.Address, Type: r.Type}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
 	err := resolverProbe(ctx, e, r, timeout)
-	key := resolverKey(r)
 	if err != nil {
-		if e.resolvers != nil {
-			e.resolvers.recordProbe(key, 0, err, isTimeoutError(err, ctx))
-		}
 		out.Error = err.Error()
 		fillPingResolver(e, r, &out)
 		return out
 	}
-	rtt := time.Since(start)
-	if e.resolvers != nil {
-		e.resolvers.recordProbe(key, rtt, nil, false)
-	}
 	out.OK = true
-	out.RTTMs = rtt.Milliseconds()
+	out.RTTMs = time.Since(start).Milliseconds()
 	fillPingResolver(e, r, &out)
 	return out
 }

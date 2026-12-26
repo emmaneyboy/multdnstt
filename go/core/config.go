@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Load balancing strategies understood by the engine.
@@ -22,6 +23,28 @@ const (
 
 	StrategyWeightedLeastConn = "weighted_least_conn"
 	StrategyP2C               = "p2c"
+)
+
+// Connection stability defaults. These are the policy defaults used when a
+// config document omits the fields, so older configuration documents stay
+// compatible.
+const (
+	defaultHealthCheckTimeoutSec              = 15
+	defaultHealthCheckFailuresBeforeReconnect = 5
+	defaultHealthCheckSuccessesToRecover      = 2
+	defaultReconnectCooldownSec               = 30
+	defaultMainConnectionTimeoutSec           = 60
+
+	minHealthCheckTimeoutSec              = 3
+	maxHealthCheckTimeoutSec              = 120
+	minHealthCheckFailuresBeforeReconnect = 2
+	maxHealthCheckFailuresBeforeReconnect = 20
+	minHealthCheckSuccessesToRecover      = 1
+	maxHealthCheckSuccessesToRecover      = 10
+	minReconnectCooldownSec               = 5
+	maxReconnectCooldownSec               = 600
+	minMainConnectionTimeoutSec           = 10
+	maxMainConnectionTimeoutSec           = 600
 )
 
 // ResolverConfig is one reusable DNS resolver assigned to a clone.
@@ -96,6 +119,17 @@ type Config struct {
 	LogLevel          string `json:"logLevel"`
 	QuickProbeOnConnect bool `json:"quickProbeOnConnect"`
 
+	// Advanced connection stability. All fields are optional in JSON so
+	// existing configuration files keep the defaults below. These are live
+	// policy values and are deliberately excluded from transportFingerprint so
+	// tuning them never recycles an active tunnel.
+	HealthCheckTimeoutSec              int  `json:"healthCheckTimeoutSec"`
+	HealthCheckFailuresBeforeReconnect int  `json:"healthCheckFailuresBeforeReconnect"`
+	HealthCheckSuccessesToRecover      int  `json:"healthCheckSuccessesToRecover"`
+	ReconnectCooldownSec               int  `json:"reconnectCooldownSec"`
+	PreserveDegradedTunnel             bool `json:"preserveDegradedTunnel"`
+	MainConnectionTimeoutSec           int  `json:"mainConnectionTimeoutSec"`
+
 	// Slow-DNS transport tuning.
 	SendBufferKB         int    `json:"sendBufferKb"`
 	RecvBufferKB         int    `json:"recvBufferKb"`
@@ -128,6 +162,13 @@ func defaultConfig() Config {
 		KCPNoDelay:           false,
 		DNSPollIntervalMs:    500,
 		DNSMaxPollIntervalMs: 10000,
+
+		HealthCheckTimeoutSec:              defaultHealthCheckTimeoutSec,
+		HealthCheckFailuresBeforeReconnect: defaultHealthCheckFailuresBeforeReconnect,
+		HealthCheckSuccessesToRecover:      defaultHealthCheckSuccessesToRecover,
+		ReconnectCooldownSec:               defaultReconnectCooldownSec,
+		PreserveDegradedTunnel:             true,
+		MainConnectionTimeoutSec:           defaultMainConnectionTimeoutSec,
 	}
 }
 
@@ -195,6 +236,27 @@ func (c *Config) applyDefaults() {
 		c.ConnectTimeoutSec = 20
 	}
 	c.ConnectTimeoutSec = clampInt(c.ConnectTimeoutSec, 5, 300)
+
+	if c.HealthCheckTimeoutSec <= 0 {
+		c.HealthCheckTimeoutSec = defaultHealthCheckTimeoutSec
+	}
+	c.HealthCheckTimeoutSec = clampInt(c.HealthCheckTimeoutSec, minHealthCheckTimeoutSec, maxHealthCheckTimeoutSec)
+	if c.HealthCheckFailuresBeforeReconnect <= 0 {
+		c.HealthCheckFailuresBeforeReconnect = defaultHealthCheckFailuresBeforeReconnect
+	}
+	c.HealthCheckFailuresBeforeReconnect = clampInt(c.HealthCheckFailuresBeforeReconnect, minHealthCheckFailuresBeforeReconnect, maxHealthCheckFailuresBeforeReconnect)
+	if c.HealthCheckSuccessesToRecover <= 0 {
+		c.HealthCheckSuccessesToRecover = defaultHealthCheckSuccessesToRecover
+	}
+	c.HealthCheckSuccessesToRecover = clampInt(c.HealthCheckSuccessesToRecover, minHealthCheckSuccessesToRecover, maxHealthCheckSuccessesToRecover)
+	if c.ReconnectCooldownSec <= 0 {
+		c.ReconnectCooldownSec = defaultReconnectCooldownSec
+	}
+	c.ReconnectCooldownSec = clampInt(c.ReconnectCooldownSec, minReconnectCooldownSec, maxReconnectCooldownSec)
+	if c.MainConnectionTimeoutSec <= 0 {
+		c.MainConnectionTimeoutSec = defaultMainConnectionTimeoutSec
+	}
+	c.MainConnectionTimeoutSec = clampInt(c.MainConnectionTimeoutSec, minMainConnectionTimeoutSec, maxMainConnectionTimeoutSec)
 
 	if c.SendBufferKB <= 0 {
 		c.SendBufferKB = 1024
@@ -387,6 +449,46 @@ func normalizeSSHCipher(s string) string {
 
 func (c Config) sendBufferBytes() int { return c.SendBufferKB * 1024 }
 func (c Config) recvBufferBytes() int { return c.RecvBufferKB * 1024 }
+
+func (c Config) healthCheckTimeout() time.Duration {
+	sec := c.HealthCheckTimeoutSec
+	if sec <= 0 {
+		sec = defaultHealthCheckTimeoutSec
+	}
+	return time.Duration(clampInt(sec, minHealthCheckTimeoutSec, maxHealthCheckTimeoutSec)) * time.Second
+}
+
+func (c Config) healthFailuresBeforeReconnect() int {
+	n := c.HealthCheckFailuresBeforeReconnect
+	if n <= 0 {
+		n = defaultHealthCheckFailuresBeforeReconnect
+	}
+	return clampInt(n, minHealthCheckFailuresBeforeReconnect, maxHealthCheckFailuresBeforeReconnect)
+}
+
+func (c Config) healthSuccessesToRecover() int {
+	n := c.HealthCheckSuccessesToRecover
+	if n <= 0 {
+		n = defaultHealthCheckSuccessesToRecover
+	}
+	return clampInt(n, minHealthCheckSuccessesToRecover, maxHealthCheckSuccessesToRecover)
+}
+
+func (c Config) reconnectCooldown() time.Duration {
+	sec := c.ReconnectCooldownSec
+	if sec <= 0 {
+		sec = defaultReconnectCooldownSec
+	}
+	return time.Duration(clampInt(sec, minReconnectCooldownSec, maxReconnectCooldownSec)) * time.Second
+}
+
+func (c Config) mainConnectionTimeout() time.Duration {
+	sec := c.MainConnectionTimeoutSec
+	if sec <= 0 {
+		sec = defaultMainConnectionTimeoutSec
+	}
+	return time.Duration(clampInt(sec, minMainConnectionTimeoutSec, maxMainConnectionTimeoutSec)) * time.Second
+}
 
 // transportFingerprint covers global options that are only read when a clone
 // establishes a new session. When any of them changes, running clones must be

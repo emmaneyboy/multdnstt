@@ -107,6 +107,22 @@ data class AppSettings(
     val mappedDns: Boolean = true,
     val keepAliveSeconds: Int = 10,
     val keepAliveTarget: String = "1.1.1.1:443",
+    /** Diagnostic keep-alive probe timeout; a timeout is not a transport failure. */
+    val healthCheckTimeoutSec: Int = 15,
+    /** Consecutive failed health checks before a degraded clone asks to reconnect. */
+    val healthCheckFailuresBeforeReconnect: Int = 5,
+    /** Consecutive successful checks needed to restore a degraded clone to healthy. */
+    val healthCheckSuccessesToRecover: Int = 2,
+    /** Minimum delay between clone reconnect cycles after a session becomes usable. */
+    val reconnectCooldownSec: Int = 30,
+    /**
+     * Keep a degraded clone's active DNS/SSH transport instead of recycling it
+     * at the failure threshold. Recent real proxied traffic is always treated
+     * as liveness evidence regardless of this flag.
+     */
+    val preserveDegradedTunnel: Boolean = true,
+    /** End-to-end setup budget for a clone connection attempt. */
+    val mainConnectionTimeoutSec: Int = 60,
     val dns1: String = "8.8.8.8",
     val dns2: String = "8.8.4.4",
     /** dnstt TLS camouflage for DoH/DoT: "default" (uTLS) or "none" (Go TLS). */

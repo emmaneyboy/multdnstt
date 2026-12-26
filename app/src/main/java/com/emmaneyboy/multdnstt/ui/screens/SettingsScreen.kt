@@ -71,6 +71,12 @@ fun SettingsScreen(vm: MainViewModel) {
                 ipv6Enabled = draft.ipv6Enabled,
                 keepAliveSeconds = draft.keepAliveSeconds,
                 keepAliveTarget = draft.keepAliveTarget,
+                healthCheckTimeoutSec = draft.healthCheckTimeoutSec,
+                healthCheckFailuresBeforeReconnect = draft.healthCheckFailuresBeforeReconnect,
+                healthCheckSuccessesToRecover = draft.healthCheckSuccessesToRecover,
+                reconnectCooldownSec = draft.reconnectCooldownSec,
+                preserveDegradedTunnel = draft.preserveDegradedTunnel,
+                mainConnectionTimeoutSec = draft.mainConnectionTimeoutSec,
                 utls = draft.utls,
                 maxConns = draft.maxConns,
                 autoReconnect = draft.autoReconnect,
@@ -211,7 +217,8 @@ fun SettingsScreen(vm: MainViewModel) {
                     { text ->
                         draft = draft.copy(keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 10)
                     },
-                    supportingText = "Each clone opens a direct-tcpip probe to the target at this interval. Minimum 10 seconds.",
+                    supportingText = "Each clone opens a direct-tcpip probe to the target at this interval. Minimum 10 seconds; " +
+                        "timeouts alone do not mark the transport dead while proxied traffic is recent.",
                 )
                 LabeledField(
                     "Keep-alive / forward target",
@@ -287,6 +294,60 @@ fun SettingsScreen(vm: MainViewModel) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        item {
+            CollapsibleCard(
+                title = "Advanced connection stability",
+                subtitle = "Diagnostic health checks; recent proxied traffic always counts as liveness. Applied live on Apply.",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Health-check timeout (s)",
+                        draft.healthCheckTimeoutSec,
+                        { draft = draft.copy(healthCheckTimeoutSec = it) },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Failures before reconnect",
+                        draft.healthCheckFailuresBeforeReconnect,
+                        { draft = draft.copy(healthCheckFailuresBeforeReconnect = it) },
+                        Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "A probe timeout is diagnostic evidence, not automatically a DNS/SSH transport failure. " +
+                        "Timeout bounds each keep-alive probe (3–120 s, default 15). A clone is marked degraded " +
+                        "after consecutive failed checks and only asks to reconnect at the failure threshold " +
+                        "(2–20, default 5); recent successful proxied traffic suppresses both.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LabeledSwitch(
+                    title = "Preserve degraded transport (recommended)",
+                    subtitle = "Keep a degraded clone's active DNS/SSH transport instead of recycling it at the failure " +
+                        "threshold. A terminated SSH session still reconnects, and the clone recovers after consecutive " +
+                        "successful checks. Turn off to let repeated failures recycle the clone.",
+                    checked = draft.preserveDegradedTunnel,
+                    onCheckedChange = { draft = draft.copy(preserveDegradedTunnel = it) },
+                )
+                Text(
+                    "Keep-alive interval and target are configured in the Tunnel card above. Health-check policies " +
+                        "apply live without restarting active clones or the VPN service.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
+                    OutlinedButton(
+                        enabled = draftDirty,
+                        onClick = {
+                            draft = settings
+                            vm.notifyActionCompleted("Unsaved settings discarded")
+                        },
+                    ) { Text("Discard") }
+                }
             }
         }
 

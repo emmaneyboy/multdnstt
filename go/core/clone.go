@@ -23,6 +23,7 @@ const (
 	StateConnecting   HealthState = "connecting"
 	StateHealthy      HealthState = "healthy"
 	StateDegraded     HealthState = "degraded"
+	StateDisconnected HealthState = "disconnected"
 	StateReconnecting HealthState = "reconnecting"
 	StateQuarantined  HealthState = "quarantined"
 	StateStopped      HealthState = "stopped"
@@ -78,6 +79,14 @@ type clone struct {
 	softFailures int
 	startedAt    time.Time
 
+	// Connection-stability bookkeeping.
+	healthFailures       int
+	healthSuccesses      int
+	lastHealthCheckAt    time.Time
+	lastHealthCheckErr   string
+	sessionFailed        bool
+	sessionFailureReason string
+
 	// Balancer bookkeeping (see balancer.go).
 	recoveredAt     time.Time // last transition into StateHealthy
 	failPressure    float64   // time-decayed failure score
@@ -105,6 +114,12 @@ type clone struct {
 
 	compressionNotice sync.Once
 	notify            chan struct{}
+	reconnect         reconnectGate
+
+	// Unexported test hooks for deterministic health-monitor tests.
+	probeIntervalOverride time.Duration
+	healthTimeoutOverride time.Duration
+	probeFunc             func(context.Context) error
 }
 
 func newClone(e *Engine, parent context.Context, cfg CloneConfig) *clone {
@@ -147,6 +162,7 @@ func (c *clone) stop() {
 	if c.cancel != nil {
 		c.cancel()
 	}
+	c.reconnect.close()
 	c.closeSession()
 	done := make(chan struct{})
 	go func() {
@@ -161,52 +177,69 @@ func (c *clone) stop() {
 }
 
 func (c *clone) logf(level, format string, args ...any) {
-	c.engine.logs.add(level, scopeFor(c.cfg.Name), fmt.Sprintf(format, args...))
+	if c == nil || c.engine == nil || c.engine.logs == nil {
+		return
+	}
+	msg := c.redactSecrets(fmt.Sprintf(format, args...))
+	c.engine.logs.add(level, scopeFor(c.cfg.Name), msg)
 }
 
-// supervise is the fault-isolation boundary of one clone.
+// supervise is the fault-isolation boundary and the single reconnect executor
+// of one clone. Only this goroutine tears down or builds a transport; other
+// components request a reconnect through the clone's reconnectGate.
 func (c *clone) supervise() {
 	defer c.wg.Done()
 	backoff := time.Second
 
 	for {
 		if c.ctx.Err() != nil {
+			c.reconnect.finishCycle(false)
 			c.setState(StateStopped, "")
 			return
 		}
 		if !c.cfg.Enabled {
 			c.setState(StateDisabled, "")
 			if !c.sleep(10 * time.Second) {
+				c.reconnect.finishCycle(false)
+				c.setState(StateStopped, "")
 				return
 			}
 			continue
 		}
 
 		c.setState(StateConnecting, "")
-		c.logf("info", "bringing up dnstt + ssh transport")
-		connectCtx, cancel := context.WithTimeout(c.ctx, c.connectTimeout())
+		c.logEvent("info", "connect_attempt", "phase=connect")
+		connectCtx, cancel := context.WithTimeout(c.ctx, c.mainConnectionTimeout())
 		sess, err := c.connect(connectCtx)
 		cancel()
 		if err != nil {
 			if c.ctx.Err() != nil {
+				c.reconnect.finishCycle(false)
 				c.setState(StateStopped, "")
 				return
 			}
 			failures := c.fail(err)
+			event := classifyConnectError(err)
+			c.logEvent("warn", event, "classification=%s attempt_failures=%d detail=%q", event, failures, c.safeErrText(err))
 			limit := c.engine.config().MaxReconnect
-			c.logf("warn", "connect failed (%d%s): %v", failures, reconnectLimitLabel(limit), err)
+			c.logf("warn", "connect failed (%d%s): %s", failures, reconnectLimitLabel(limit), c.safeErrText(err))
 			if limit > 0 && failures >= limit {
-				c.setState(StateQuarantined, err.Error())
+				c.setState(StateQuarantined, c.safeErrText(err))
+				c.logEvent("warn", "clone_quarantined", "duration_s=%.0f failed_attempts=%d", quarantineDuration.Seconds(), failures)
 				c.logf("warn", "clone quarantined for %s after %d failed attempts; other clones keep serving traffic", quarantineDuration, failures)
 				c.resetFailures()
 				if !c.sleep(quarantineDuration) {
+					c.reconnect.finishCycle(false)
+					c.setState(StateStopped, "")
 					return
 				}
 				backoff = time.Second
 				continue
 			}
-			c.setState(StateReconnecting, err.Error())
+			c.setState(StateReconnecting, c.safeErrText(err))
 			if !c.sleep(backoff) {
+				c.reconnect.finishCycle(false)
+				c.setState(StateStopped, "")
 				return
 			}
 			backoff *= 2
@@ -218,106 +251,158 @@ func (c *clone) supervise() {
 
 		backoff = time.Second
 		c.installSession(sess)
+		c.reconnect.markSessionInstalled()
 		c.setState(StateHealthy, "")
-		c.drainNotify()
+		c.startSessionWatcher(sess)
+		c.logEvent("info", "session_connected", "resolver=%s", sess.resolver)
 
-		probeCtx, cancel := context.WithTimeout(c.ctx, probeTimeout)
-		probeErr := c.probe(probeCtx)
-		cancel()
+		probeCtx, pcancel := c.newHealthCheckContext()
+		probeErr := c.runProbe(probeCtx)
+		pcancel()
 		if probeErr != nil {
 			if isTargetChannelError(probeErr) {
-				c.logf("debug", "keep-alive target unreachable, transport is healthy: %v", probeErr)
+				c.logEvent("debug", "health_check_transport_reachable", "phase=initial detail=%q", c.safeErrText(probeErr))
 			} else {
-				c.logf("warn", "initial keep-alive probe failed: %v", probeErr)
+				c.logEvent("warn", "initial_health_check_failed", "timeout=%t detail=%q", isHealthCheckTimeout(probeErr), c.safeErrText(probeErr))
 			}
 		} else {
-			c.logf("info", "healthy via resolver %s (rtt %dms)", sess.resolver, c.latency())
+			c.logEvent("info", "initial_health_check_ok", "rtt_ms=%d", c.latency())
 		}
 
-		c.runHealthy()
-		c.closeSession()
+		reason := c.runHealthMonitor(sess)
 		if c.ctx.Err() != nil {
+			c.reconnect.finishCycle(false)
+			c.closeSession()
 			c.setState(StateStopped, "")
 			return
 		}
-		c.setState(StateReconnecting, c.lastError())
-		c.logf("warn", "session dropped, reconnecting")
+		if reason == "" {
+			reason = "tunnel health monitor requested reconnect"
+		}
+		logical := c.stateNow()
+		if logical != StateDisconnected {
+			c.setState(StateDisconnected, reason)
+			c.logEvent("warn", "tunnel_disconnected", "detail=%q", reason)
+		}
+		c.logEvent("warn", "transport_recycled", "reason=%q state=%s", reason, string(logical))
+		c.closeSession()
+		c.setState(StateReconnecting, reason)
+		c.logEvent("warn", "reconnecting", "reason=%q", reason)
 		if !c.sleep(500 * time.Millisecond) {
+			c.reconnect.finishCycle(false)
+			c.setState(StateStopped, "")
 			return
 		}
 	}
 }
 
-func (c *clone) runHealthy() {
-	interval := time.Duration(c.engine.config().KeepAliveSeconds) * time.Second
-	if interval < minProbeInterval {
-		interval = minProbeInterval
+func (c *clone) runProbe(ctx context.Context) error {
+	if c.probeFunc != nil {
+		return c.probeFunc(ctx)
 	}
+	return c.probe(ctx)
+}
+
+// runHealthMonitor watches one active session. Health checks are diagnostic
+// evidence only; the supervisor remains the sole reconnect executor and is
+// asked to reconnect only when the gate accepts a request.
+func (c *clone) runHealthMonitor(sess *cloneSession) string {
+	interval := c.healthCheckInterval()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	probeFailures := 0
 
 	for {
+		if reason := c.takeSessionFailure(); reason != "" {
+			if c.awaitReconnectPermit(reason, true) {
+				return reason
+			}
+			return ""
+		}
+		if reason, ok := c.reconnect.pendingAccepted(); ok {
+			return reason
+		}
 		select {
 		case <-c.ctx.Done():
-			return
+			return ""
 		case <-c.notify:
-			c.logf("info", "reconnect requested by engine")
-			return
+			if reason := c.takeSessionFailure(); reason != "" {
+				if c.awaitReconnectPermit(reason, true) {
+					return reason
+				}
+				return ""
+			}
+			if reason, ok := c.reconnect.pendingAccepted(); ok {
+				return reason
+			}
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(c.ctx, probeTimeout)
-			err := c.probe(ctx)
+			if reason := c.takeSessionFailure(); reason != "" {
+				if c.awaitReconnectPermit(reason, true) {
+					return reason
+				}
+				return ""
+			}
+			if reason, ok := c.reconnect.pendingAccepted(); ok {
+				return reason
+			}
+			ctx, cancel := c.newHealthCheckContext()
+			err := c.runProbe(ctx)
 			cancel()
-			if err != nil {
-				// A rejected direct-tcpip channel means sshd answered but the
-				// target/ACL could not be reached. The DNS tunnel and SSH
-				// transport are still alive, so this must not degrade the clone.
-				if isTargetChannelError(err) {
-					c.logf("debug", "keep-alive target unreachable, transport remains healthy: %v", err)
-					probeFailures = 0
-					if c.stateNow() == StateDegraded {
-						c.setState(StateHealthy, "")
-						c.logf("info", "clone recovered (ssh transport reachable)")
-					}
-					continue
-				}
-				recentWindow := interval * 2
-				if recentWindow > 30*time.Second {
-					recentWindow = 30 * time.Second
-				}
-				if c.recentSuccess(recentWindow) {
-					// Real proxied traffic opened a channel recently, so this
-					// probe timeout is congestion rather than a dead transport.
-					c.logf("debug", "keep-alive probe timed out but traffic succeeded recently; keeping healthy: %v", err)
-					probeFailures = 0
-					if c.stateNow() == StateDegraded {
-						c.setState(StateHealthy, "")
-						c.logf("info", "clone recovered (recent proxied traffic)")
-					}
-					continue
-				}
-				probeFailures++
-				c.setErr(err)
-				if key := c.currentResolverKey(); key != "" && c.engine != nil && c.engine.resolvers != nil {
-					c.engine.resolvers.recordSoftFailure(key, err)
-				}
-				c.logf("warn", "keep-alive probe failed (%d/%d): %v", probeFailures, recycleAfter, err)
-				if probeFailures >= recycleAfter {
-					c.setState(StateReconnecting, err.Error())
-					return
-				}
-				// Keep a clone in rotation for one transient miss. Only mark it
-				// degraded after a second consecutive transport failure.
-				if probeFailures >= degradeAfter {
-					c.setState(StateDegraded, err.Error())
-				}
-				continue
+			if c.ctx.Err() != nil {
+				return ""
 			}
-			probeFailures = 0
-			if c.stateNow() == StateDegraded {
-				c.setState(StateHealthy, "")
-				c.logf("info", "clone recovered")
+			if reason := c.takeSessionFailure(); reason != "" {
+				if c.awaitReconnectPermit(reason, true) {
+					return reason
+				}
+				return ""
 			}
+			outcome := c.evaluateHealthCheck(err)
+			if outcome.RequestReconnect {
+				if c.awaitReconnectPermit(outcome.Reason, false) {
+					return outcome.Reason
+				}
+				if c.ctx.Err() != nil {
+					return ""
+				}
+			}
+		}
+	}
+}
+
+// awaitReconnectPermit asks the per-clone gate for permission to reconnect. A
+// cooldown block sleeps out the remaining window while still honouring
+// cancellation, so manual disconnect can never schedule a reconnect.
+func (c *clone) awaitReconnectPermit(reason string, evidence bool) bool {
+	for {
+		if c.ctx != nil && c.ctx.Err() != nil {
+			return false
+		}
+		res := c.reconnect.request(c.reconnectCooldown(), reason, evidence)
+		switch res.Kind {
+		case reconnectAccepted:
+			c.logEvent("warn", "reconnect_requested", "reason=%q evidence=%t", reason, evidence)
+			return true
+		case reconnectCoalesced:
+			c.logEvent("info", "reconnect_coalesced", "reason=%q active_reason=%q", reason, res.Reason)
+			return true
+		case reconnectBlockedByCooldown:
+			c.logEvent("warn", "reconnect_blocked_cooldown",
+				"reason=%q retry_after_ms=%d cooldown_s=%.1f",
+				reason, res.RetryAfter.Milliseconds(), c.reconnectCooldown().Seconds())
+			timer := time.NewTimer(res.RetryAfter)
+			select {
+			case <-c.ctx.Done():
+				timer.Stop()
+				return false
+			case <-c.notify:
+				// A manual or network-change request may clear the cooldown
+				// while we sleep; re-check the gate instead of waiting out the
+				// old retry window.
+				timer.Stop()
+			case <-timer.C:
+			}
+		default:
+			return false
 		}
 	}
 }
@@ -468,10 +553,65 @@ func (c *clone) installSession(sess *cloneSession) {
 	c.resolver = sess.resolver
 	c.lastErr = ""
 	c.startedAt = time.Now()
+	c.healthFailures = 0
+	c.healthSuccesses = 0
+	c.lastHealthCheckAt = time.Time{}
+	c.lastHealthCheckErr = ""
+	c.sessionFailed = false
+	c.sessionFailureReason = ""
+	c.lastSuccess.Store(0)
 	c.mu.Unlock()
 	if c.engine != nil && c.engine.resolvers != nil && sess.resolverKey != "" {
 		c.engine.resolvers.setActive(sess.resolverKey, 1)
 	}
+}
+
+// startSessionWatcher observes the SSH transport itself. A real session
+// termination is the only low-level event that unconditionally proves the
+// tunnel is no longer operational.
+func (c *clone) startSessionWatcher(sess *cloneSession) {
+	if sess == nil || sess.ssh == nil {
+		return
+	}
+	go func() {
+		err := sess.ssh.Wait()
+		c.onSessionTerminated(sess, err)
+	}()
+}
+
+func (c *clone) onSessionTerminated(sess *cloneSession, err error) {
+	if c == nil || sess == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.sess != sess || c.sessionFailed || c.state == StateStopped || c.state == StateDisabled {
+		c.mu.Unlock()
+		return
+	}
+	if c.ctx != nil && c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	reason := "ssh transport session terminated"
+	if err != nil {
+		reason += ": " + c.safeErrText(err)
+	}
+	c.sessionFailed = true
+	c.sessionFailureReason = reason
+	c.lastErr = reason
+	c.mu.Unlock()
+	c.setState(StateDisconnected, reason)
+	c.logEvent("warn", "session_terminated", "detail=%q", reason)
+	c.triggerNotify()
+}
+
+func (c *clone) takeSessionFailure() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.sessionFailed {
+		return ""
+	}
+	return c.sessionFailureReason
 }
 
 func (c *clone) closeSession() {
@@ -500,8 +640,16 @@ func (c *clone) closeSession() {
 func (c *clone) probe(ctx context.Context) error {
 	target := c.cfg.effectiveKeepAlive(c.engine.config().KeepAliveTarget)
 	start := time.Now()
-	conn, err := c.dialRaw(ctx, target)
+	conn, err := c.dialRawTimeout(ctx, target, c.healthCheckTimeout())
 	if err != nil {
+		// Transport-alive signals (recent proxied traffic or a target/ACL
+		// rejection) and local health-check timeouts must not downgrade
+		// resolver health; resolver probes assess the resolver separately.
+		if !isTargetChannelError(err) && !c.recentSuccess(30*time.Second) && !isHealthCheckTimeout(err) && c.engine != nil && c.engine.resolvers != nil {
+			if key := c.currentResolverKey(); key != "" {
+				c.engine.resolvers.recordFailure(key, err, isTimeoutError(err, ctx))
+			}
+		}
 		return err
 	}
 	_ = conn.Close()
@@ -511,16 +659,38 @@ func (c *clone) probe(ctx context.Context) error {
 	c.latencyAt = time.Now()
 	c.lastErr = ""
 	c.mu.Unlock()
+	if keys := c.currentResolverKey(); keys != "" && c.engine != nil && c.engine.resolvers != nil {
+		c.engine.resolvers.recordSuccess(keys, latency)
+	}
 	c.noteSuccess()
 	return nil
 }
 
+func (c *clone) currentResolverKey() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.sess != nil {
+		return c.sess.resolverKey
+	}
+	return ""
+}
+
 func (c *clone) dialRaw(ctx context.Context, addr string) (net.Conn, error) {
+	return c.dialRawTimeout(ctx, addr, c.connectTimeout())
+}
+
+// dialRawTimeout opens a direct-tcpip channel bounded by the caller's context
+// and an explicit timeout. Health probes use the configured health-check
+// timeout instead of the shorter transport connect timeout.
+func (c *clone) dialRawTimeout(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
 	c.mu.RLock()
 	sess := c.sess
 	c.mu.RUnlock()
 	if sess == nil || sess.ssh == nil {
 		return nil, errNotConnected
+	}
+	if timeout <= 0 {
+		timeout = c.connectTimeout()
 	}
 	ch := make(chan dialResult, 1)
 	go func() {
@@ -536,7 +706,7 @@ func (c *clone) dialRaw(ctx context.Context, addr string) (net.Conn, error) {
 	case <-ctx.Done():
 		go drainDial(ch)
 		return nil, ctx.Err()
-	case <-time.After(c.connectTimeout()):
+	case <-time.After(timeout):
 		go drainDial(ch)
 		return nil, errDialTimeout
 	}
@@ -570,17 +740,36 @@ func (c *clone) dial(ctx context.Context, addr string) (net.Conn, error) {
 func (c *clone) markTraffic() {
 	c.lastSuccess.Store(time.Now().UnixNano())
 	c.noteSuccess()
+	c.recordTrafficLiveness()
+	if c.engine != nil && c.engine.resolvers != nil {
+		if key := c.currentResolverKey(); key != "" {
+			c.engine.resolvers.recordSuccess(key, 0)
+		}
+	}
 }
 
 // recentSuccess reports whether a real SOCKS direct-tcpip channel was opened
 // recently. A channel open proves the DNS + SSH transport is alive even if a
 // keep-alive probe times out.
 func (c *clone) recentSuccess(window time.Duration) bool {
+	if c == nil {
+		return false
+	}
 	last := c.lastSuccess.Load()
 	if last <= 0 {
 		return false
 	}
 	return time.Since(time.Unix(0, last)) <= window
+}
+
+// touchTraffic records byte flow on an existing proxied channel without
+// taking locks. The health monitor treats this as liveness evidence, so an
+// active download is never recycled because a diagnostic probe timed out.
+func (c *clone) touchTraffic() {
+	if c == nil {
+		return
+	}
+	c.lastSuccess.Store(time.Now().UnixNano())
 }
 
 func (c *clone) setState(state HealthState, errText string) {
@@ -598,33 +787,25 @@ func (c *clone) setState(state HealthState, errText string) {
 		c.softFailures = 0
 	}
 	c.mu.Unlock()
-	if c.engine != nil && (state == StateDegraded || state == StateReconnecting || state == StateQuarantined || state == StateStopped) {
+	if c.engine != nil && (state == StateDegraded || state == StateDisconnected || state == StateReconnecting || state == StateQuarantined || state == StateStopped) {
 		c.engine.udpgwCloneDegraded(c.cfg.ID)
 	}
-}
-
-// currentResolverKey returns the pool key of the active session's resolver.
-func (c *clone) currentResolverKey() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.sess == nil {
-		return ""
-	}
-	return c.sess.resolverKey
 }
 
 // recoverNow is the one-tap recovery path for a clone: reset consecutive
 // failures and wake any backoff/quarantine sleep immediately.
 func (c *clone) recoverNow() {
+	c.resetFailures()
 	c.mu.Lock()
-	c.failures = 0
-	c.softFailures = 0
 	c.lastErr = ""
+	c.healthFailures = 0
+	c.healthSuccesses = 0
 	if c.state == StateQuarantined {
 		c.state = StateReconnecting
 	}
 	c.mu.Unlock()
-	c.triggerReconnect()
+	c.requestReconnect("manual_recover", true)
+	c.triggerNotify()
 }
 
 func (c *clone) setErr(err error) {
@@ -678,8 +859,14 @@ func (c *clone) noteFailure(err error) {
 	c.lastErr = err.Error()
 	n := c.softFailures
 	c.mu.Unlock()
+	if c.engine != nil && c.engine.resolvers != nil {
+		if key := c.currentResolverKey(); key != "" {
+			c.engine.resolvers.recordSoftFailure(key, err)
+		}
+	}
 	if n >= 3 {
-		c.triggerReconnect()
+		c.logEvent("warn", "transport_dial_failure", "soft_failures=%d detail=%q", n, c.safeErrText(err))
+		c.requestReconnect("proxied_traffic_transport_failures", true)
 	}
 }
 
@@ -797,21 +984,77 @@ func (c *clone) throughputBps() float64 {
 	return c.txBps + c.rxBps
 }
 
-func (c *clone) triggerReconnect() {
+func (c *clone) triggerNotify() {
+	if c == nil || c.notify == nil {
+		return
+	}
 	select {
 	case c.notify <- struct{}{}:
 	default:
 	}
 }
 
-func (c *clone) reconnectOnNetworkChange() bool {
-	c.mu.RLock()
-	reconnect := c.sess != nil && (c.state == StateHealthy || c.state == StateDegraded)
-	c.mu.RUnlock()
-	if !reconnect {
+func (c *clone) triggerReconnect() {
+	c.triggerNotify()
+}
+
+// requestReconnect is the single entry point other components use to ask the
+// supervisor to rebuild this tunnel. It never tears the session down itself:
+// the request passes through the per-clone reconnect gate (coalescing and
+// cooldown), then wakes the supervisor via notify.
+func (c *clone) requestReconnect(reason string, evidence bool) bool {
+	if c == nil {
 		return false
 	}
-	c.triggerReconnect()
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return false
+	}
+	res := c.reconnect.request(c.reconnectCooldown(), reason, evidence)
+	switch res.Kind {
+	case reconnectAccepted:
+		c.logEvent("warn", "reconnect_requested", "reason=%q evidence=%t", reason, evidence)
+		c.triggerNotify()
+		return true
+	case reconnectCoalesced:
+		c.logEvent("info", "reconnect_coalesced", "reason=%q active_reason=%q", reason, res.Reason)
+		c.triggerNotify()
+		return true
+	case reconnectBlockedByCooldown:
+		c.logEvent("warn", "reconnect_blocked_cooldown",
+			"reason=%q retry_after_ms=%d cooldown_s=%.1f",
+			reason, res.RetryAfter.Milliseconds(), c.reconnectCooldown().Seconds())
+		return false
+	default:
+		return false
+	}
+}
+
+// requestReconnectForce is reserved for an explicit user reconnect action: it
+// clears the cooldown before using the same coalescing gate so it can never
+// overlap an already in-flight reconnect cycle.
+func (c *clone) requestReconnectForce(reason string) bool {
+	if c == nil {
+		return false
+	}
+	c.reconnect.clearCooldown()
+	return c.requestReconnect(reason, true)
+}
+
+func (c *clone) reconnectOnNetworkChange() bool {
+	c.mu.RLock()
+	active := c.sess != nil && (c.state == StateHealthy || c.state == StateDegraded)
+	state := c.state
+	c.mu.RUnlock()
+	if !active {
+		return false
+	}
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return false
+	}
+	if !c.requestReconnect("network_change", true) {
+		return false
+	}
+	c.logEvent("info", "network_change_reconnect_queued", "state=%s", string(state))
 	return true
 }
 
@@ -1041,6 +1284,7 @@ func (cc *countingConn) Read(p []byte) (int, error) {
 	n, err := cc.Conn.Read(p)
 	if n > 0 {
 		cc.c.rxBytes.Add(int64(n))
+		cc.c.touchTraffic()
 	}
 	return n, err
 }
@@ -1049,6 +1293,7 @@ func (cc *countingConn) Write(p []byte) (int, error) {
 	n, err := cc.Conn.Write(p)
 	if n > 0 {
 		cc.c.txBytes.Add(int64(n))
+		cc.c.touchTraffic()
 	}
 	return n, err
 }

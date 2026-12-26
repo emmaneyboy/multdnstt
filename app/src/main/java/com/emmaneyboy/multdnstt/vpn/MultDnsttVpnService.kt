@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground VpnService. It owns the TUN file descriptor, the Go engine and
@@ -38,6 +39,20 @@ import java.io.File
 class MultDnsttVpnService : VpnService() {
 
     companion object {
+        // Serialises start/stop/reconnect/teardown across service instances as
+        // well as within one instance. A restarted service waits for the old
+        // instance's asynchronous onDestroy cleanup to release the shared
+        // engine and native tunnel before establishing a new one.
+        private val serviceMutex = Mutex()
+
+        // Tracks which service instance owns the process-wide engine and hev
+        // bridge. A destroyed instance may finish its asynchronous cleanup
+        // after a replacement service already connected; ownership ensures the
+        // stale cleanup never stops the new instance's engine or reports its
+        // VPN state as disconnected.
+        @Volatile
+        private var sharedOwner: MultDnsttVpnService? = null
+
         const val ACTION_START = "com.emmaneyboy.multdnstt.action.START"
         const val ACTION_STOP = "com.emmaneyboy.multdnstt.action.STOP"
         const val ACTION_RECONNECT = "com.emmaneyboy.multdnstt.action.RECONNECT"
@@ -97,9 +112,16 @@ class MultDnsttVpnService : VpnService() {
     private enum class NotificationMode { CONNECTED, CONNECTING, DISCONNECTED }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val connectMutex = Mutex()
+    // Cleanup must survive cancellation of [scope] so a service teardown that
+    // races an in-flight connect still releases the engine and TUN off the
+    // main thread.
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commandSeq = AtomicLong(0)
+    private val notificationLock = Any()
 
     private var tun: ParcelFileDescriptor? = null
+
+    @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
@@ -107,6 +129,9 @@ class MultDnsttVpnService : VpnService() {
 
     @Volatile
     private var notificationJob: Job? = null
+
+    @Volatile
+    private var notificationsEnabled = false
 
     @Volatile
     private var foreground = false
@@ -117,10 +142,18 @@ class MultDnsttVpnService : VpnService() {
     @Volatile
     private var stopRequested = false
 
+    @Volatile
+    private var latestStartId = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
-                scope.launch { stopTunnel() }
+                // Mark the manual stop before launching so an in-flight connect
+                // notices immediately and the latest stop request is final.
+                stopRequested = true
+                val seq = commandSeq.incrementAndGet()
+                scope.launch { stopTunnel(seq, startId) }
                 return START_NOT_STICKY
             }
 
@@ -128,16 +161,29 @@ class MultDnsttVpnService : VpnService() {
                 val launch = readLaunch(intent)
                 if (launch == null) {
                     LogRepository.local("error", "vpn", "start requested without engine config")
-                    stopSelf()
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                if (active || foreground) {
+                    // A manual disconnect awaiting teardown stays final, and a
+                    // duplicate Start during connect must not overlap engines.
+                    LogRepository.local(
+                        "info",
+                        "vpn",
+                        if (active) "start ignored: tunnel already active"
+                        else "start ignored: connection transition in progress",
+                    )
+                    if (active) updateLiveNotification()
                     return START_NOT_STICKY
                 }
                 lastLaunch = launch
                 stopRequested = false
+                val seq = commandSeq.incrementAndGet()
                 startInForeground(
                     "Connecting…",
                     if (launch.remote != null) "Connecting to shared link" else "Bringing up dnstt clones",
                 )
-                scope.launch { connect(launch) }
+                scope.launch { connect(launch, seq, startId) }
                 return START_NOT_STICKY
             }
 
@@ -147,15 +193,23 @@ class MultDnsttVpnService : VpnService() {
                     LogRepository.local("warn", "vpn", "reconnect requested without launch data")
                     return START_NOT_STICKY
                 }
+                if (stopRequested) {
+                    LogRepository.local("info", "vpn", "reconnect ignored: stop already requested")
+                    return START_NOT_STICKY
+                }
                 lastLaunch = launch
-                stopRequested = false
-                startInForeground("Reconnecting…", "Rebuilding dnstt transports")
-                scope.launch { reconnect(launch) }
+                val seq = commandSeq.incrementAndGet()
+                if (active) {
+                    updateNotification("Reconnecting…", "Rebuilding dnstt transports", NotificationMode.CONNECTED)
+                } else {
+                    startInForeground("Reconnecting…", "Rebuilding dnstt transports")
+                }
+                scope.launch { reconnect(launch, seq, startId) }
                 return START_NOT_STICKY
             }
 
             null -> {
-                if (!active) stopSelf()
+                if (!active) stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
@@ -216,135 +270,197 @@ class MultDnsttVpnService : VpnService() {
             }
         }
 
-    private suspend fun reconnect(launch: LaunchParams) {
-        LogRepository.local("info", "vpn", "reconnect requested from notification")
-        connectMutex.withLock {
-            if (active) teardown()
-        }
-        VpnController.report(VpnState.Connecting)
-        startInForeground("Reconnecting…", "Rebuilding dnstt transports")
-        connect(launch)
-    }
-
-    private suspend fun connect(launch: LaunchParams) {
-        connectMutex.withLock {
-            if (active) return
-            if (stopRequested) {
-                stopRequested = false
-                stopSelf()
-                return
-            }
-            startNotificationUpdates()
-            try {
-                VpnController.report(VpnState.Connecting)
+    private suspend fun reconnect(launch: LaunchParams, seq: Long, startId: Int) {
+        serviceMutex.withLock {
+            if (stopRequested || commandSeq.get() != seq) return@withLock
+            if (active) {
+                // Clone reconnect rebuilds transports inside the running engine;
+                // the VPN service, TUN device and hev bridge stay untouched.
                 LogRepository.local(
                     "info",
                     "vpn",
-                    "preparing TUN (mtu=${launch.mtu}, split=${launch.splitMode}, " +
-                        "ipv6=${launch.ipv6Enabled}, mapdns=${launch.mappedDns})",
+                    "reconnect requested; rebuilding clone transports without restarting TUN",
                 )
-
-                val builder = this.Builder()
-                    .setSession("multdnstt")
-                    .setMtu(launch.mtu.coerceIn(1280, 8500))
-                    .addAddress(TUN_ADDRESS, TUN_PREFIX)
-                    .addRoute("0.0.0.0", 0)
-                    .setBlocking(false)
-
-                if (launch.ipv6Enabled) {
-                    builder
-                        .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
-                        .addRoute("::", 0)
-                } else {
-                    LogRepository.local(
-                        "info",
-                        "vpn",
-                        "IPv6 disabled: app traffic stays IPv4-only (enable only if the server has IPv6 egress)",
-                    )
-                }
-
-                if (launch.mappedDns) {
-                    // hev answers DNS locally and forwards hostnames to the
-                    // SOCKS balancer, so name resolution no longer depends on
-                    // the UDP gateway and apps never receive AAAA answers.
-                    builder.addDnsServer(MAPDNS_ADDRESS)
-                } else {
-                    builder.addDnsServer(launch.dns1)
-                    builder.addDnsServer(launch.dns2)
-                }
-
-                applySplitTunnel(builder, launch.splitMode, launch.packages)
-
-                val pfd = builder.establish()
-                    ?: error("VpnService.establish() returned null (permission revoked?)")
-                tun = pfd
-                LogRepository.local("info", "vpn", "TUN established (fd=${pfd.fd})")
-
                 if (launch.remote == null) {
-                    EngineHolder.start(launch.engineConfig, Protector())
-                    LogRepository.local("info", "vpn", "Go engine started")
+                    if (!EngineHolder.reconnectAll()) {
+                        LogRepository.local("warn", "vpn", "clone reconnect skipped: engine unavailable")
+                    }
                 } else {
-                    LogRepository.local(
-                        "info",
-                        "vpn",
-                        "link mode: tunnelling into ${launch.remote.host}:${launch.remote.port} (no local engine)",
-                    )
+                    LogRepository.local("info", "vpn", "link mode has no local clone transports to rebuild")
                 }
-
-                val configFile = writeHevConfig(
-                    launch.hevSocksPort,
-                    launch.mtu,
-                    launch.logLevel,
-                    launch.ipv6Enabled,
-                    launch.mappedDns,
-                    launch.connectTimeoutMs,
-                    launch.remote,
-                )
-                if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
-                    error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
-                }
-                LogRepository.local("info", "hev", "tun2socks attached to fd ${pfd.fd}")
-
-                active = true
-                registerNetworkCallback()
-
-                val snapshot = EngineHolder.snapshot()
-                val cloneCount = snapshot?.clones?.count { it.enabled } ?: 0
-                VpnController.report(VpnState.Connected(System.currentTimeMillis(), cloneCount))
                 updateLiveNotification()
-            } catch (t: Throwable) {
-                LogRepository.local(
-                    "error",
-                    "vpn",
-                    "connect failed: ${t.message ?: t.javaClass.simpleName}",
-                )
-                teardown()
-                VpnController.report(VpnState.Error(t.message ?: "Failed to start the VPN"))
-                postDisconnectedNotification()
-                stopSelf()
+                return@withLock
             }
+            connectLocked(launch, seq, startId)
         }
     }
 
-    private suspend fun stopTunnel(notifyDisconnected: Boolean = true) {
-        stopRequested = true
-        connectMutex.withLock {
+    private suspend fun connect(launch: LaunchParams, seq: Long, startId: Int) {
+        serviceMutex.withLock {
+            if (active || stopRequested || commandSeq.get() != seq) return@withLock
+            connectLocked(launch, seq, startId)
+        }
+    }
+
+    private suspend fun connectLocked(launch: LaunchParams, seq: Long, startId: Int) {
+        if (stopRequested || commandSeq.get() != seq) return
+        if (sharedOwner !== this) {
+            // A replacement service can win the mutex before the old instance's
+            // asynchronous teardown runs. Release any stale shared bridge or
+            // engine here so the old cleanup can safely skip global teardown.
+            runCatching { HevTunnel.stop() }
+            EngineHolder.stop()
+        }
+        sharedOwner = this
+        // A previous stop may have removed foreground state while this start
+        // was queued behind the shared service mutex; always re-enter the
+        // foreground.
+        if (!foreground) {
+            startInForeground(
+                "Connecting…",
+                if (launch.remote != null) "Connecting to shared link" else "Bringing up dnstt clones",
+            )
+        }
+        startNotificationUpdates()
+        try {
+            VpnController.report(VpnState.Connecting)
+            LogRepository.local(
+                "info",
+                "vpn",
+                "preparing TUN (mtu=${launch.mtu}, split=${launch.splitMode}, " +
+                    "ipv6=${launch.ipv6Enabled}, mapdns=${launch.mappedDns})",
+            )
+
+            val builder = this.Builder()
+                .setSession("multdnstt")
+                .setMtu(launch.mtu.coerceIn(1280, 8500))
+                .addAddress(TUN_ADDRESS, TUN_PREFIX)
+                .addRoute("0.0.0.0", 0)
+                .setBlocking(false)
+
+            if (launch.ipv6Enabled) {
+                builder
+                    .addAddress(TUN_ADDRESS6, TUN_PREFIX6)
+                    .addRoute("::", 0)
+            } else {
+                LogRepository.local(
+                    "info",
+                    "vpn",
+                    "IPv6 disabled: app traffic stays IPv4-only (enable only if the server has IPv6 egress)",
+                )
+            }
+
+            if (launch.mappedDns) {
+                // hev answers DNS locally and forwards hostnames to the
+                // SOCKS balancer, so name resolution no longer depends on
+                // the UDP gateway and apps never receive AAAA answers.
+                builder.addDnsServer(MAPDNS_ADDRESS)
+            } else {
+                builder.addDnsServer(launch.dns1)
+                builder.addDnsServer(launch.dns2)
+            }
+
+            applySplitTunnel(builder, launch.splitMode, launch.packages)
+
+            val pfd = builder.establish()
+                ?: error("VpnService.establish() returned null (permission revoked?)")
+            tun = pfd
+            LogRepository.local("info", "vpn", "TUN established (fd=${pfd.fd})")
+            if (stopRequested || commandSeq.get() != seq) {
+                teardown()
+                return
+            }
+
+            if (launch.remote == null) {
+                EngineHolder.start(launch.engineConfig, Protector())
+                LogRepository.local("info", "vpn", "Go engine started")
+            } else {
+                LogRepository.local(
+                    "info",
+                    "vpn",
+                    "link mode: tunnelling into ${launch.remote.host}:${launch.remote.port} (no local engine)",
+                )
+            }
+            if (stopRequested || commandSeq.get() != seq) {
+                teardown()
+                return
+            }
+
+            val configFile = writeHevConfig(
+                launch.hevSocksPort,
+                launch.mtu,
+                launch.logLevel,
+                launch.ipv6Enabled,
+                launch.mappedDns,
+                launch.connectTimeoutMs,
+                launch.remote,
+            )
+            if (!HevTunnel.start(configFile.absolutePath, pfd.fd)) {
+                error("hev-socks5-tunnel failed to start; verify the native ABIs are packaged")
+            }
+            LogRepository.local("info", "hev", "tun2socks attached to fd ${pfd.fd}")
+            if (stopRequested || commandSeq.get() != seq) {
+                teardown()
+                return
+            }
+
+            active = true
+            registerNetworkCallback()
+
+            val snapshot = EngineHolder.snapshot()
+            val cloneCount = snapshot?.clones?.count { it.enabled } ?: 0
+            VpnController.report(VpnState.Connected(System.currentTimeMillis(), cloneCount))
+            updateLiveNotification()
+        } catch (t: Throwable) {
+            LogRepository.local(
+                "error",
+                "vpn",
+                "connect failed: ${t.message ?: t.javaClass.simpleName}",
+            )
             teardown()
+            if (stopRequested || commandSeq.get() != seq) return
+            VpnController.report(VpnState.Error(t.message ?: "Failed to start the VPN"))
+            postDisconnectedNotification(seq)
+            if (commandSeq.get() == seq) stopSelf(startId)
+        }
+    }
+
+    private suspend fun stopTunnel(
+        seq: Long,
+        startId: Int,
+        notifyDisconnected: Boolean = true,
+    ) {
+        stopRequested = true
+        serviceMutex.withLock {
+            if (commandSeq.get() != seq) return@withLock
+            teardown()
+            // A newer Start or Stop owns the final state/notification; only
+            // tear down the old transport here.
+            if (commandSeq.get() != seq) return@withLock
             VpnController.report(VpnState.Disconnected)
-            if (notifyDisconnected) postDisconnectedNotification()
-            stopSelf()
+            if (notifyDisconnected) postDisconnectedNotification(seq, requireStopped = true)
+            if (commandSeq.get() == seq) {
+                if (startId > 0) stopSelf(startId) else stopSelf()
+            }
         }
     }
 
     private fun teardown() {
-        if (!active && tun == null && !foreground) return
-        notificationJob?.cancel()
-        notificationJob = null
+        val ownsShared = sharedOwner === this
+        synchronized(notificationLock) {
+            notificationsEnabled = false
+            notificationJob?.cancel()
+            notificationJob = null
+        }
+        unregisterNetworkCallback()
+        if (!active && tun == null && !foreground && !ownsShared) return
         active = false
         LogRepository.local("info", "vpn", "tearing down tunnel")
-        unregisterNetworkCallback()
-        runCatching { HevTunnel.stop() }
-        EngineHolder.stop()
+        if (ownsShared) {
+            runCatching { HevTunnel.stop() }
+            EngineHolder.stop()
+            sharedOwner = null
+        }
         runCatching { tun?.close() }
         tun = null
         try {
@@ -449,6 +565,7 @@ class MultDnsttVpnService : VpnService() {
         val currentNetwork = java.util.concurrent.atomic.AtomicReference<Network?>(null)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (!active || stopRequested) return
                 runCatching { setUnderlyingNetworks(null) }
                 val previous = currentNetwork.getAndSet(network)
                 if (previous == null) {
@@ -459,11 +576,19 @@ class MultDnsttVpnService : VpnService() {
                     return
                 }
                 LogRepository.local("info", "vpn", "underlying network changed")
-                if ((EngineHolder.snapshot()?.healthy ?: 0) == 0) {
+                val healthy = EngineHolder.snapshot()?.healthy ?: 0
+                if (healthy == 0) {
                     LogRepository.local("info", "vpn", "network change ignored while clones are connecting")
                     return
                 }
-                EngineHolder.notifyNetworkChange()
+                // The Go reconnect gate coalesces duplicate callbacks and
+                // enforces cooldown. Dispatching off the callback thread keeps
+                // ConnectivityManager responsive even during a reconcile.
+                scope.launch {
+                    if (active && !stopRequested) {
+                        EngineHolder.notifyNetworkChange()
+                    }
+                }
             }
 
             override fun onLost(network: Network) {
@@ -487,86 +612,101 @@ class MultDnsttVpnService : VpnService() {
     }
 
     private fun startInForeground(title: String, text: String) {
-        val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
-        val notification = buildNotification(title, text, mode, ongoing = true)
-        if (!foreground) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
+        synchronized(notificationLock) {
+            notificationsEnabled = true
+            val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
+            val notification = buildNotification(title, text, mode, ongoing = true)
+            if (!foreground) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                foreground = true
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                updateNotification(title, text, mode)
             }
-            foreground = true
-        } else {
-            updateNotification(title, text, mode)
         }
     }
 
     private fun updateNotification(title: String, text: String, mode: NotificationMode) {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        runCatching {
-            manager.notify(
-                NOTIFICATION_ID,
-                buildNotification(title, text, mode, ongoing = mode != NotificationMode.DISCONNECTED),
-            )
+        synchronized(notificationLock) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            runCatching {
+                manager.notify(
+                    NOTIFICATION_ID,
+                    buildNotification(title, text, mode, ongoing = mode != NotificationMode.DISCONNECTED),
+                )
+            }
         }
     }
 
     private fun startNotificationUpdates() {
-        notificationJob?.cancel()
-        notificationJob = scope.launch {
-            while (isActive) {
-                updateLiveNotification()
-                delay(NOTIFICATION_UPDATE_MS)
+        synchronized(notificationLock) {
+            notificationJob?.cancel()
+            notificationJob = scope.launch {
+                while (isActive) {
+                    updateLiveNotification()
+                    delay(NOTIFICATION_UPDATE_MS)
+                }
             }
         }
     }
 
     private fun updateLiveNotification() {
-        if (!active && !foreground) return
-        val telemetry = TelemetryManager.telemetry.value
-        val snapshot = EngineHolder.snapshot()
-        val enabled = snapshot?.clones?.count { it.enabled }
-        val cloneCount = enabled ?: 0
-        val up = if (telemetry.tunRunning) telemetry.tunTxBps else telemetry.engine.txBps
-        val down = if (telemetry.tunRunning) telemetry.tunRxBps else telemetry.engine.rxBps
-        val current = VpnController.state.value
-        if (active && enabled != null && current is VpnState.Connected && current.cloneCount != enabled) {
-            // Keep the UI's connected-clone count in sync when clones are
-            // added/removed after the initial connection.
-            VpnController.report(VpnState.Connected(current.since, enabled))
+        synchronized(notificationLock) {
+            if (!notificationsEnabled || (!active && !foreground)) return
+            val telemetry = TelemetryManager.telemetry.value
+            val snapshot = EngineHolder.snapshot()
+            val enabled = snapshot?.clones?.count { it.enabled }
+            val cloneCount = enabled ?: 0
+            val up = if (telemetry.tunRunning) telemetry.tunTxBps else telemetry.engine.txBps
+            val down = if (telemetry.tunRunning) telemetry.tunRxBps else telemetry.engine.rxBps
+            val current = VpnController.state.value
+            if (active && enabled != null && current is VpnState.Connected && current.cloneCount != enabled) {
+                // Keep the UI's connected-clone count in sync when clones are
+                // added/removed after the initial connection.
+                VpnController.report(VpnState.Connected(current.since, enabled))
+            }
+            val title = if (active) "Connected" else "Connecting…"
+            val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
+            val remote = lastLaunch?.remote
+            val text = if (remote != null) {
+                "↑ ${formatRate(up)}   ↓ ${formatRate(down)} · via ${remote.host}:${remote.port}"
+            } else {
+                trafficText(up, down, cloneCount)
+            }
+            updateNotification(title, text, mode)
         }
-        val title = if (active) "Connected" else "Connecting…"
-        val mode = if (active) NotificationMode.CONNECTED else NotificationMode.CONNECTING
-        val remote = lastLaunch?.remote
-        val text = if (remote != null) {
-            "↑ ${formatRate(up)}   ↓ ${formatRate(down)} · via ${remote.host}:${remote.port}"
-        } else {
-            trafficText(up, down, cloneCount)
-        }
-        updateNotification(title, text, mode)
     }
 
     private fun trafficText(upBps: Double, downBps: Double, clones: Int): String =
         "↑ ${formatRate(upBps)}   ↓ ${formatRate(downBps)} · $clones clone(s)"
 
-    private fun postDisconnectedNotification() {
-        val launch = lastLaunch ?: return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        runCatching {
-            manager.notify(
-                NOTIFICATION_ID,
-                buildNotification(
-                    "Disconnected",
-                    "Tap Start to reconnect",
-                    NotificationMode.DISCONNECTED,
-                    ongoing = false,
-                    launch = launch,
-                ),
-            )
+    private fun postDisconnectedNotification(expectedSeq: Long? = null, requireStopped: Boolean = false) {
+        synchronized(notificationLock) {
+            // A newer command owns the notification state; do not let an older
+            // stop overwrite a Start that already superseded it.
+            if (expectedSeq != null && commandSeq.get() != expectedSeq) return
+            if (requireStopped && !stopRequested) return
+            val launch = lastLaunch ?: return
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            runCatching {
+                manager.notify(
+                    NOTIFICATION_ID,
+                    buildNotification(
+                        "Disconnected",
+                        "Tap Start to reconnect",
+                        NotificationMode.DISCONNECTED,
+                        ongoing = false,
+                        launch = launch,
+                    ),
+                )
+            }
         }
     }
 
@@ -654,21 +794,33 @@ class MultDnsttVpnService : VpnService() {
 
     override fun onRevoke() {
         LogRepository.local("warn", "vpn", "VPN permission revoked; cleaning up")
-        scope.launch { stopTunnel(notifyDisconnected = false) }
+        stopRequested = true
+        val seq = commandSeq.incrementAndGet()
+        scope.launch { stopTunnel(seq, latestStartId, notifyDisconnected = false) }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        notificationJob?.cancel()
-        notificationJob = null
-        active = false
-        unregisterNetworkCallback()
-        runCatching { HevTunnel.stop() }
-        EngineHolder.stop()
-        runCatching { tun?.close() }
-        tun = null
+        stopRequested = true
+        commandSeq.incrementAndGet()
         scope.cancel()
-        VpnController.report(VpnState.Disconnected)
+        // Never block the main thread behind a native engine start/stop. The
+        // cleanup job waits for any in-flight transition on the shared service
+        // mutex, then releases the engine and TUN off-main.
+        cleanupScope.launch {
+            try {
+                serviceMutex.withLock {
+                    val wasOwner = sharedOwner === this@MultDnsttVpnService || sharedOwner == null
+                    try {
+                        teardown()
+                    } finally {
+                        if (wasOwner) VpnController.report(VpnState.Disconnected)
+                    }
+                }
+            } finally {
+                cleanupScope.cancel()
+            }
+        }
         super.onDestroy()
     }
 
