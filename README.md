@@ -477,7 +477,10 @@ because they are applied when a new DNS/SSH session is built.
   over. UDP re-pins automatically on the next datagram.
 * **System DNS** is answered locally by hev's **mapped DNS** by default: queries
   are answered with fake IPv4 addresses and the hostnames are forwarded through
-  SOCKS/SSH so the server resolves them. This keeps name resolution independent
+  SOCKS/SSH for TCP connections. UDP hostname destinations are resolved through
+  the protected Go resolver and then sent through udpgw; mapped-DNS synthetic
+  addresses that arrive without a hostname are rejected rather than forwarded
+  as unusable destinations. Mapped DNS keeps app-side A resolution independent
   of the UDP gateway and never returns AAAA records. Turning mapped DNS off
   restores tunnel DNS via VPN DNS1/DNS2 (defaults `8.8.8.8`/`8.8.4.4`), which
   requires a healthy UDP gateway; disabling UDPGW then keeps TCP working but

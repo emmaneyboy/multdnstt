@@ -141,9 +141,16 @@ healthy.
   replies are demultiplexed by the `conid` echoed by udpgw and returned only to
   the SOCKS client that owns that flow (never to "the last client").
 * With mapped DNS enabled, hev answers A queries locally and passes hostnames to
-  the SOCKS layer, which forwards them to the server over SSH `direct-tcpip`.
-  UDP flows that carry a hostname (QUIC, games) are dropped rather than resolved
-  back through the VPN resolver.
+  the SOCKS layer. TCP hostnames are resolved remotely by SSH `direct-tcpip`;
+  UDP hostnames are resolved by Go's protected system resolver, then forwarded
+  by IP through udpgw with the original UDP port and payload. The resolver
+  sockets are protected by `VpnService.protect(fd)` so they do not re-enter the
+  TUN. Synthetic pool IPs that reach SOCKS without their hostname are rejected:
+  the hostname-to-synthetic-IP table belongs to hev, not the Go core.
+* Go adds no hostname-to-IP cache for UDP; each hostname is resolved before
+  forwarding. hev's mapped-DNS cache and expiration policy are implemented in
+  the external `hev-socks5-tunnel` native library, whose source is not included
+  here.
 * Byte counters are attached to the clone carrying the stream
   (`countingConn`), so per-clone TX/RX is exact for proxied traffic.
 

@@ -23,6 +23,8 @@ const (
 	udpgwFlagRebind    = 1 << 1
 	udpgwFlagDNS       = 1 << 2
 	udpgwFlagIPv6      = 1 << 3
+
+	udpgwAssociationIdleTimeout = 2 * time.Minute
 )
 
 // udpgwManager pins UDP forwarding to one healthy clone at a time and
@@ -37,14 +39,26 @@ type udpgwManager struct {
 
 	mu        sync.Mutex
 	sessions  map[string]*udpgwSession
+	opening   map[string]*udpgwSessionOpen
+	closed    bool
 	pinned    string
 	datagrams int64
 	failovers int64
 	lastErr   string
 }
 
+type udpgwSessionOpen struct {
+	done    chan struct{}
+	session *udpgwSession
+	err     error
+}
+
 func newUDPGWManager(e *Engine) *udpgwManager {
-	return &udpgwManager{eng: e, sessions: make(map[string]*udpgwSession)}
+	return &udpgwManager{
+		eng:      e,
+		sessions: make(map[string]*udpgwSession),
+		opening:  make(map[string]*udpgwSessionOpen),
+	}
 }
 
 func (m *udpgwManager) start(parent context.Context) {
@@ -88,6 +102,7 @@ func (m *udpgwManager) close() {
 	}
 	m.sessions = make(map[string]*udpgwSession)
 	m.pinned = ""
+	m.closed = true
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -246,11 +261,26 @@ func (m *udpgwManager) selectClone() *clone {
 
 func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, errors.New("udp gateway is closed")
+	}
 	existing := m.sessions[c.cfg.ID]
-	m.mu.Unlock()
 	if existing != nil && !existing.closed.Load() {
+		m.mu.Unlock()
 		return existing, nil
 	}
+	if pending := m.opening[c.cfg.ID]; pending != nil {
+		m.mu.Unlock()
+		<-pending.done
+		return pending.session, pending.err
+	}
+	if m.opening == nil {
+		m.opening = make(map[string]*udpgwSessionOpen)
+	}
+	pending := &udpgwSessionOpen{done: make(chan struct{})}
+	m.opening[c.cfg.ID] = pending
+	m.mu.Unlock()
 
 	cfg := m.eng.config()
 	ctx := m.ctx
@@ -265,12 +295,29 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	conn, err := c.dialRaw(dialCtx, cfg.UdpGwRemote)
 	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("open udpgw channel: %w", err)
+		err = fmt.Errorf("open udpgw channel: %w", err)
+		m.mu.Lock()
+		delete(m.opening, c.cfg.ID)
+		pending.err = err
+		close(pending.done)
+		m.mu.Unlock()
+		return nil, err
 	}
 	c.markTraffic()
 	s := newUDPGWSession(m, c, conn)
 	m.mu.Lock()
+	if m.closed {
+		delete(m.opening, c.cfg.ID)
+		pending.err = errors.New("udp gateway is closed")
+		close(pending.done)
+		m.mu.Unlock()
+		s.close()
+		return nil, pending.err
+	}
 	m.sessions[c.cfg.ID] = s
+	delete(m.opening, c.cfg.ID)
+	pending.session = s
+	close(pending.done)
 	m.mu.Unlock()
 	s.start()
 	return s, nil
@@ -446,10 +493,15 @@ type udpgwSession struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	conIDs  map[string]uint16
-	owners  map[uint16]*net.UDPAddr
-	last    *net.UDPAddr
+	owners  map[uint16]udpgwOwner
 	next    uint16
 	closed  atomic.Bool
+}
+
+type udpgwOwner struct {
+	client   *net.UDPAddr
+	key      string
+	lastSeen time.Time
 }
 
 func newUDPGWSession(m *udpgwManager, c *clone, conn net.Conn) *udpgwSession {
@@ -458,7 +510,7 @@ func newUDPGWSession(m *udpgwManager, c *clone, conn net.Conn) *udpgwSession {
 		cloneID: c.cfg.ID,
 		conn:    conn,
 		conIDs:  make(map[string]uint16),
-		owners:  make(map[uint16]*net.UDPAddr),
+		owners:  make(map[uint16]udpgwOwner),
 		next:    uint16(time.Now().UnixNano() & 0x3fff),
 	}
 }
@@ -468,55 +520,66 @@ func (s *udpgwSession) start() {
 }
 
 // conIDFor allocates a gateway connection per SOCKS UDP association and
-// destination. hev opens one association per flow, so keying by client keeps
-// each flow on its own remote socket and makes reply routing unambiguous.
-func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) uint16 {
-	key := dst.String()
-	if client != nil {
-		key = client.String() + "|" + key
+// destination. Expired associations are reclaimed before allocating an ID.
+func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) (uint16, error) {
+	if client == nil {
+		return 0, errors.New("udp association has no client address")
 	}
+	key := dst.String()
+	key = client.String() + "|" + key
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
+	for id, owner := range s.owners {
+		if now.Sub(owner.lastSeen) > udpgwAssociationIdleTimeout {
+			delete(s.owners, id)
+			delete(s.conIDs, owner.key)
+		}
+	}
 	if id, ok := s.conIDs[key]; ok {
-		return id
+		if owner, exists := s.owners[id]; exists {
+			owner.lastSeen = now
+			s.owners[id] = owner
+			return id, nil
+		}
+		delete(s.conIDs, key)
 	}
-	if len(s.conIDs) > 512 {
-		s.conIDs = make(map[string]uint16)
-		s.owners = make(map[uint16]*net.UDPAddr)
+	for attempts := 0; attempts < 1<<16; attempts++ {
+		s.next++
+		if s.next == 0 {
+			s.next++
+		}
+		if _, exists := s.owners[s.next]; exists {
+			continue
+		}
+		cp := *client
+		s.conIDs[key] = s.next
+		s.owners[s.next] = udpgwOwner{client: &cp, key: key, lastSeen: now}
+		return s.next, nil
 	}
-	s.next++
-	id := s.next
-	s.conIDs[key] = id
-	return id
-}
-
-// remember records which SOCKS UDP association owns a conid. The badvpn reply
-// repeats the conid, which is how replies are routed back to the right socket.
-func (s *udpgwSession) remember(conID uint16, client *net.UDPAddr) {
-	if client == nil {
-		return
-	}
-	cp := *client
-	s.mu.Lock()
-	s.owners[conID] = &cp
-	s.last = &cp
-	s.mu.Unlock()
+	return 0, errors.New("udp gateway connection ID space exhausted")
 }
 
 func (s *udpgwSession) ownerFor(conID uint16) *net.UDPAddr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if owner, ok := s.owners[conID]; ok {
-		return owner
+	owner, ok := s.owners[conID]
+	if !ok || time.Since(owner.lastSeen) > udpgwAssociationIdleTimeout {
+		if ok {
+			delete(s.owners, conID)
+			delete(s.conIDs, owner.key)
+		}
+		return nil
 	}
-	// A conid can be recycled after a session reset; fall back to the most
-	// recent association instead of dropping the reply on the floor.
-	return s.last
+	cp := *owner.client
+	return &cp
 }
 
 func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
-	conID := s.conIDFor(dst, client)
-	s.remember(conID, client)
+	conID, err := s.conIDFor(dst, client)
+	if err != nil {
+		return err
+	}
 	frame, err := encodeUDPGWFrame(dst, payload, conID, 0)
 	if err != nil {
 		return err

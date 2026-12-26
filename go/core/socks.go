@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -584,29 +585,51 @@ func (s *socksServer) handleUDPPacket(packet []byte, client *net.UDPAddr) {
 		s.eng.logs.debugf("socks", "bad udp datagram: %v", err)
 		return
 	}
-	ip := parsed.ip
-	if ip == nil {
-		if s.eng.config().MappedDns {
-			// With hev's mapped DNS the SOCKS layer receives hostnames for UDP
-			// flows (QUIC, games). Resolving them here would loop back into
-			// the VPN resolver and hand out fake addresses, so drop the
-			// datagram; affected apps fall back to TCP.
-			s.eng.logs.debugf("socks", "udp to %s dropped: mapped dns is active", parsed.host)
-			return
-		}
-		ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
-		ips, lerr := lookupHost(ctx, s.eng.udpResolver(), parsed.host)
-		cancel()
-		if lerr != nil {
-			s.eng.logs.debugf("socks", "udp resolve %s failed: %v", parsed.host, lerr)
-			return
-		}
-		ip = ips[0]
+	cfg := s.eng.config()
+	if parsed.ip != nil && mappedDNSPoolContains(cfg, parsed.ip) {
+		s.eng.logs.debugf("socks", "udp to synthetic mapped-dns address %s dropped: hev did not provide the hostname", parsed.ip)
+		return
 	}
-	dst := &net.UDPAddr{IP: ip, Port: parsed.port}
+	ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
+	defer cancel()
+	dst, err := resolveUDPDestination(ctx, parsed, func(ctx context.Context, host string) ([]net.IP, error) {
+		return lookupHost(ctx, s.eng.udpResolver(), host)
+	})
+	if err != nil {
+		s.eng.logs.debugf("socks", "udp destination %s:%d failed: %v", parsed.host, parsed.port, err)
+		return
+	}
+	if mappedDNSPoolContains(cfg, dst.IP) {
+		s.eng.logs.debugf("socks", "udp hostname %s resolved to synthetic mapped-dns address %s", parsed.host, dst.IP)
+		return
+	}
 	if err := s.eng.udpgwSend(dst, parsed.payload, client); err != nil {
 		s.eng.logs.debugf("socks", "udp %s failed: %v", dst.String(), err)
 	}
+}
+
+func resolveUDPDestination(
+	ctx context.Context,
+	parsed socksUDPDatagram,
+	lookup func(context.Context, string) ([]net.IP, error),
+) (*net.UDPAddr, error) {
+	if parsed.ip != nil {
+		return &net.UDPAddr{IP: append(net.IP(nil), parsed.ip...), Port: parsed.port}, nil
+	}
+	host := strings.TrimSpace(parsed.host)
+	if host == "" {
+		return nil, errors.New("empty destination hostname")
+	}
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if ip.To16() != nil {
+			return &net.UDPAddr{IP: append(net.IP(nil), ip...), Port: parsed.port}, nil
+		}
+	}
+	return nil, fmt.Errorf("no addresses for %s", host)
 }
 
 // deliverUDP wraps a gateway reply and routes it to the SOCKS client that

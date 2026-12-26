@@ -24,6 +24,14 @@ func (c Config) mappedDNSAddress() string {
 	return defaultMappedDNSAddress
 }
 
+func mappedDNSPoolContains(c Config, ip net.IP) bool {
+	if !c.MappedDns || ip == nil {
+		return false
+	}
+	_, network, err := net.ParseCIDR(c.mappedDNSNetwork())
+	return err == nil && network.Contains(ip)
+}
+
 // staleMappedDNSTarget reports whether a SOCKS CONNECT target can only be a
 // leftover from hev's mapped-DNS pool.
 //
