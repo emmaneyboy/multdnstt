@@ -477,15 +477,22 @@ because they are applied when a new DNS/SSH session is built.
   over. UDP re-pins automatically on the next datagram.
 * **System DNS** is answered locally by hev's **mapped DNS** by default: queries
   are answered with fake IPv4 addresses and the hostnames are forwarded through
-  SOCKS/SSH for TCP connections. UDP hostname destinations are resolved through
-  the protected Go resolver and then sent through udpgw; mapped-DNS synthetic
-  addresses that arrive without a hostname are rejected rather than forwarded
-  as unusable destinations. Mapped DNS keeps app-side A resolution independent
-  of the UDP gateway and never returns AAAA records. Turning mapped DNS off
-  restores tunnel DNS via VPN DNS1/DNS2 (defaults `8.8.8.8`/`8.8.4.4`), which
+  SOCKS/SSH for TCP connections. The bundled JNI bridge looks up the hostname
+  for the exact synthetic address in hev's live mapping table. UDP hostname
+  destinations are resolved through the protected Go resolver and then sent
+  through udpgw, including when SOCKS supplies only the synthetic address;
+  missing mapping metadata is rejected and shown in Diagnostics. Mapped DNS
+  keeps app-side A resolution independent of the UDP gateway and never returns
+  AAAA records. The GitHub Actions builds patch the pinned hev source and fail
+  rather than silently using an incompatible prebuilt library. Turning mapped
+  DNS off restores tunnel DNS via VPN DNS1/DNS2 (defaults `8.8.8.8`/`8.8.4.4`), which
   requires a healthy UDP gateway; disabling UDPGW then keeps TCP working but
   breaks name resolution inside the VPN. The dnstt transport resolvers are
   configured separately per clone.
+* **UDP and QUIC/HTTP3 health** is tracked independently from TCP clone health.
+  A clone is marked UDP-capable only after an actual datagram receives a recent
+  reply from its requested destination; the app does not send arbitrary Internet
+  probes. UDP remains unavailable until a real reply proves the path.
 * **IPv6 is not routed by default.** The TUN advertises only IPv4 unless *Route
   IPv6 in the VPN* is enabled, because the IPv6 connection is opened by the
   dnstt/SSH server: with an IPv4-only (or blackholed) server, advertising `::/0`

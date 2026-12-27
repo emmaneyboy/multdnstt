@@ -21,6 +21,12 @@ type SocketProtector interface {
 	Protect(fd int32) bool
 }
 
+// MappedDNSResolver bridges hev's synthetic IPv4 pool to its live hostname
+// table. Implementations must return only the hostname mapped to the exact IP.
+type MappedDNSResolver interface {
+	LookupMappedDNS(ip string) string
+}
+
 // Engine is the gomobile-bound root object.
 type Engine struct {
 	mu      sync.Mutex
@@ -44,6 +50,12 @@ type Engine struct {
 
 	protectorMu sync.RWMutex
 	protector   SocketProtector
+
+	mappedDNSMu       sync.Mutex
+	mappedDNSRecords  map[string]mappedDNSRecord
+	mappedDNSMisses   atomic.Int64
+	mappedDNSLastErr  string
+	mappedDNSResolver MappedDNSResolver
 }
 
 // NewEngine parses and validates the JSON configuration and returns an idle
@@ -54,10 +66,11 @@ func NewEngine(configJSON string) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{
-		cfg:       cfg,
-		clones:    map[string]*clone{},
-		resolvers: newResolverPool(nil),
-		logs:      newLogRing(900, cfg.LogLevel),
+		cfg:              cfg,
+		clones:           map[string]*clone{},
+		mappedDNSRecords: make(map[string]mappedDNSRecord),
+		resolvers:        newResolverPool(nil),
+		logs:             newLogRing(900, cfg.LogLevel),
 	}
 	e.resolvers.eng = e
 	e.resolvers.syncConfig(cfg)
@@ -71,6 +84,13 @@ func (e *Engine) SetProtector(p SocketProtector) {
 	e.protectorMu.Lock()
 	e.protector = p
 	e.protectorMu.Unlock()
+}
+
+// SetMappedDNSResolver installs the native mapped-DNS lookup bridge.
+func (e *Engine) SetMappedDNSResolver(resolver MappedDNSResolver) {
+	e.mappedDNSMu.Lock()
+	e.mappedDNSResolver = resolver
+	e.mappedDNSMu.Unlock()
 }
 
 func (e *Engine) control(network, address string, c syscall.RawConn) error {
@@ -487,6 +507,7 @@ func (e *Engine) ResetStats() {
 	if udpgw != nil {
 		udpgw.resetStats()
 	}
+	e.resetMappedDNSDiagnostics()
 	e.logs.infof("engine", "traffic counters reset")
 }
 
@@ -526,6 +547,7 @@ func (e *Engine) Snapshot() string {
 			AuthMode:    cfg.Share.Auth.Mode,
 		},
 	}
+	snap.MappedDnsMetadataMisses, snap.MappedDnsLastError = e.mappedDNSDiagnostics()
 	if socks != nil {
 		snap.Share.Active = socks.shareActive
 		snap.Share.Address = socks.publicAddr
@@ -540,6 +562,9 @@ func (e *Engine) Snapshot() string {
 	now := time.Now()
 	for _, c := range clones {
 		cs := c.snapshot(now)
+		if udpgw != nil {
+			cs.UdpGwHealth, cs.UdpGwLastError, cs.UdpGwVerifiedAtMs = udpgw.cloneHealthSnapshot(c.cfg.ID)
+		}
 		snap.Clones = append(snap.Clones, cs)
 		snap.Total++
 		if cs.Enabled {

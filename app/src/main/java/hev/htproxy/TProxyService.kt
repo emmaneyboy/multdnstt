@@ -11,6 +11,7 @@ package hev.htproxy
  *   TProxyStopService()Z
  *   TProxyIsRunning()Z
  *   TProxyGetStats()[J
+ *   TProxyLookupMappedDNS(Ljava/lang/String;)Ljava/lang/String;
  *
  * The class must keep this package/name and must not be renamed by R8.
  */
@@ -27,4 +28,6 @@ object TProxyService {
     external fun TProxyIsRunning(): Boolean
 
     external fun TProxyGetStats(): LongArray
+
+    external fun TProxyLookupMappedDNS(ip: String): String?
 }

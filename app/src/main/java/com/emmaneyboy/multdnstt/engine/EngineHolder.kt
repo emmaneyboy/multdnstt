@@ -2,8 +2,10 @@ package com.emmaneyboy.multdnstt.engine
 
 import com.emmaneyboy.multdnstt.core.Core
 import com.emmaneyboy.multdnstt.core.Engine
+import com.emmaneyboy.multdnstt.core.MappedDNSResolver
 import com.emmaneyboy.multdnstt.core.SocketProtector
 import com.emmaneyboy.multdnstt.data.LogRepository
+import com.emmaneyboy.multdnstt.vpn.HevTunnel
 import kotlinx.serialization.json.Json
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -20,6 +22,10 @@ object EngineHolder {
 
     @Volatile
     private var engine: Engine? = null
+
+    private val mappedDNSResolver = object : MappedDNSResolver {
+        override fun lookupMappedDNS(ip: String): String = HevTunnel.lookupMappedDNS(ip)
+    }
 
     fun current(): Engine? = engine
 
@@ -41,6 +47,7 @@ object EngineHolder {
         val created = Core.newEngine(configJson)
         try {
             created.setProtector(protector)
+            created.setMappedDNSResolver(mappedDNSResolver)
         } catch (t: Throwable) {
             runCatching { created.close() }
             throw t

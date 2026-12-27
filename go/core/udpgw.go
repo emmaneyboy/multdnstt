@@ -40,11 +40,21 @@ type udpgwManager struct {
 	mu        sync.Mutex
 	sessions  map[string]*udpgwSession
 	opening   map[string]*udpgwSessionOpen
+	cloneHealth map[string]udpgwCloneHealth
 	closed    bool
 	pinned    string
 	datagrams int64
 	failovers int64
 	lastErr   string
+}
+
+const udpgwRetryAfter = 30 * time.Second
+
+type udpgwCloneHealth struct {
+	state      string
+	lastErr    string
+	verifiedAt time.Time
+	retryAfter time.Time
 }
 
 type udpgwSessionOpen struct {
@@ -55,9 +65,10 @@ type udpgwSessionOpen struct {
 
 func newUDPGWManager(e *Engine) *udpgwManager {
 	return &udpgwManager{
-		eng:      e,
-		sessions: make(map[string]*udpgwSession),
-		opening:  make(map[string]*udpgwSessionOpen),
+		eng:         e,
+		sessions:    make(map[string]*udpgwSession),
+		opening:     make(map[string]*udpgwSessionOpen),
+		cloneHealth: make(map[string]udpgwCloneHealth),
 	}
 }
 
@@ -153,7 +164,7 @@ func (m *udpgwManager) acceptLoop() {
 // pinned clone's 127.0.0.1:7300 over a direct-tcpip channel.
 func (m *udpgwManager) proxyLocal(conn net.Conn) {
 	defer conn.Close()
-	c := m.pick()
+	c := m.pick(nil)
 	if c == nil {
 		return
 	}
@@ -196,7 +207,7 @@ func (m *udpgwManager) maintenanceLoop() {
 				c := m.eng.cloneByID(pinned)
 				if c == nil || !c.usable(nil) {
 					m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
-					m.pick()
+					m.pick(nil)
 				}
 			}
 
@@ -218,19 +229,24 @@ func (m *udpgwManager) maintenanceLoop() {
 
 // pick returns the sticky clone, re-pinning only when the current pin is no
 // longer healthy.
-func (m *udpgwManager) pick() *clone {
+func (m *udpgwManager) pick(exclude map[string]bool) *clone {
 	m.mu.Lock()
 	pinnedID := m.pinned
+	pinnedHealth := m.cloneHealth[pinnedID]
 	m.mu.Unlock()
 
-	if pinnedID != "" {
+	if pinnedID != "" && (exclude == nil || !exclude[pinnedID]) &&
+		(pinnedHealth.state == "" || pinnedHealth.state == "unknown" || pinnedHealth.state == "checking" || pinnedHealth.state == "healthy") {
 		if c := m.eng.cloneByID(pinnedID); c != nil && c.usable(nil) {
 			return c
 		}
 	}
-	c := m.eng.pickClone(nil)
+	c := m.eng.pickCloneFrom(m.udpCandidates(exclude, true), exclude)
 	if c == nil {
-		m.setErr(errors.New("no healthy clone available for UDP"))
+		c = m.eng.pickCloneFrom(m.udpCandidates(exclude, false), exclude)
+	}
+	if c == nil {
+		m.setErr(errors.New("no clone with an available UDP gateway path; check the remote badvpn udpgw listener"))
 		return nil
 	}
 	m.mu.Lock()
@@ -241,20 +257,59 @@ func (m *udpgwManager) pick() *clone {
 		m.eng.logs.infof("udpgw", "UDP pinned to clone %s", c.cfg.Name)
 	}
 	m.pinned = c.cfg.ID
+	if health := m.cloneHealth[c.cfg.ID]; health.state == "" {
+		health.state = "unknown"
+		m.cloneHealth[c.cfg.ID] = health
+	}
 	m.mu.Unlock()
 	return c
 }
 
+func (m *udpgwManager) udpCandidates(exclude map[string]bool, verifiedOnly bool) []*clone {
+	clones := m.eng.cloneList()
+	now := time.Now()
+	out := make([]*clone, 0, len(clones))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range clones {
+		if exclude != nil && exclude[c.cfg.ID] {
+			continue
+		}
+		if !c.usable(nil) && !c.degradedUsable(nil) {
+			continue
+		}
+		health := m.cloneHealth[c.cfg.ID]
+		switch health.state {
+		case "healthy":
+			out = append(out, c)
+		case "degraded":
+			if !verifiedOnly && !now.Before(health.retryAfter) {
+				health.state = "unknown"
+				m.cloneHealth[c.cfg.ID] = health
+				out = append(out, c)
+			}
+		case "", "unknown", "checking":
+			if !verifiedOnly {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
 // selectClone keeps flows pinned when sticky UDP is enabled; otherwise each
 // datagram is balanced independently by the configured strategy.
-func (m *udpgwManager) selectClone() *clone {
+func (m *udpgwManager) selectClone(exclude map[string]bool) *clone {
 	cfg := m.eng.config()
 	if cfg.StickyUDP {
-		return m.pick()
+		return m.pick(exclude)
 	}
-	c := m.eng.pickClone(nil)
+	c := m.eng.pickCloneFrom(m.udpCandidates(exclude, true), exclude)
 	if c == nil {
-		m.setErr(errors.New("no healthy clone available for UDP"))
+		c = m.eng.pickCloneFrom(m.udpCandidates(exclude, false), exclude)
+	}
+	if c == nil {
+		m.setErr(errors.New("no clone with an available UDP gateway path; check the remote badvpn udpgw listener"))
 	}
 	return c
 }
@@ -271,9 +326,18 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 		return existing, nil
 	}
 	if pending := m.opening[c.cfg.ID]; pending != nil {
+		done := pending.done
+		ctx := m.ctx
 		m.mu.Unlock()
-		<-pending.done
-		return pending.session, pending.err
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case <-done:
+			return pending.session, pending.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if m.opening == nil {
 		m.opening = make(map[string]*udpgwSessionOpen)
@@ -296,6 +360,7 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	cancel()
 	if err != nil {
 		err = fmt.Errorf("open udpgw channel: %w", err)
+		m.markCloneUnavailable(c.cfg.ID, err)
 		m.mu.Lock()
 		delete(m.opening, c.cfg.ID)
 		pending.err = err
@@ -315,6 +380,11 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 		return nil, pending.err
 	}
 	m.sessions[c.cfg.ID] = s
+	health := m.cloneHealth[c.cfg.ID]
+	if health.state != "healthy" {
+		health.state = "checking"
+	}
+	m.cloneHealth[c.cfg.ID] = health
 	delete(m.opening, c.cfg.ID)
 	pending.session = s
 	close(pending.done)
@@ -323,25 +393,28 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 	return s, nil
 }
 
-func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
+func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr, replyAlias net.IP) error {
 	if !m.eng.config().UdpGwEnabled {
 		return errors.New("udp gateway is disabled in settings")
 	}
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		c := m.selectClone()
+	exclude := make(map[string]bool)
+	for attempt, maxAttempts := 0, len(m.eng.cloneList()); attempt < maxAttempts; attempt++ {
+		c := m.selectClone(exclude)
 		if c == nil {
-			return errors.New("no healthy clone available for UDP")
+			break
 		}
+		exclude[c.cfg.ID] = true
 		s, err := m.session(c)
 		if err != nil {
 			lastErr = err
 			m.setErr(err)
 			continue
 		}
-		if err := s.send(dst, payload, client); err != nil {
+		if err := s.send(dst, payload, client, replyAlias); err != nil {
 			lastErr = err
 			m.setErr(err)
+			m.markCloneUnavailable(c.cfg.ID, err)
 			s.closeWithError(err)
 			m.mu.Lock()
 			if m.sessions[c.cfg.ID] == s {
@@ -358,17 +431,73 @@ func (m *udpgwManager) send(dst *net.UDPAddr, payload []byte, client *net.UDPAdd
 		return nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("udpgw send failed")
+		lastErr = errors.New("no clone with an available UDP gateway path; UDPGW is verified only after a matching real UDP reply")
 	}
 	return lastErr
 }
 
-func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []byte, client *net.UDPAddr) {
+func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []byte, owner *udpgwOwner) {
+	if owner == nil || owner.client == nil {
+		m.eng.logs.debugf("udpgw", "reply for clone %s dropped: unknown or expired connection ID", cloneID)
+		return
+	}
+	if owner.expectedAddr == "" || src.String() != owner.expectedAddr ||
+		owner.lastSent.IsZero() || time.Since(owner.lastSent) > udpgwAssociationIdleTimeout {
+		m.eng.logs.debugf("udpgw", "reply for clone %s dropped: source does not match a recent UDP request", cloneID)
+		return
+	}
+	if owner.replyAlias != nil {
+		src = &net.UDPAddr{IP: append(net.IP(nil), owner.replyAlias...), Port: src.Port}
+	}
 	if c := m.eng.cloneByID(cloneID); c != nil {
 		c.rxBytes.Add(int64(len(payload)))
 		c.touchTraffic()
 	}
-	m.eng.deliverUDP(src, payload, client)
+	m.markCloneVerified(cloneID)
+	m.eng.deliverUDP(src, payload, owner.client)
+}
+
+func (m *udpgwManager) markCloneVerified(id string) {
+	m.mu.Lock()
+	health := m.cloneHealth[id]
+	health.state = "healthy"
+	health.lastErr = ""
+	health.retryAfter = time.Time{}
+	health.verifiedAt = time.Now()
+	m.cloneHealth[id] = health
+	m.lastErr = ""
+	m.mu.Unlock()
+}
+
+func (m *udpgwManager) markCloneUnavailable(id string, err error) {
+	if err == nil {
+		return
+	}
+	m.mu.Lock()
+	health := m.cloneHealth[id]
+	health.state = "degraded"
+	health.lastErr = err.Error()
+	health.retryAfter = time.Now().Add(udpgwRetryAfter)
+	m.cloneHealth[id] = health
+	if m.pinned == id {
+		m.pinned = ""
+	}
+	m.lastErr = err.Error()
+	m.mu.Unlock()
+}
+
+func (m *udpgwManager) cloneHealthSnapshot(id string) (string, string, int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	health := m.cloneHealth[id]
+	if health.state == "" {
+		health.state = "unknown"
+	}
+	verifiedAtMs := int64(0)
+	if !health.verifiedAt.IsZero() {
+		verifiedAtMs = health.verifiedAt.UnixMilli()
+	}
+	return health.state, health.lastErr, verifiedAtMs
 }
 
 func (m *udpgwManager) onCloneDown(id string) {
@@ -397,7 +526,7 @@ func (m *udpgwManager) onCloneDegraded(id string) {
 		return
 	}
 	m.eng.logs.warnf("udpgw", "pinned clone degraded; re-pinning UDP immediately")
-	if c := m.pick(); c == nil {
+	if c := m.pick(nil); c == nil {
 		m.mu.Lock()
 		if m.pinned == id {
 			m.pinned = ""
@@ -435,6 +564,7 @@ func (m *udpgwManager) snapshot() UdpGwSnapshot {
 		ActiveSessions: sessions,
 		LocalAddr:      net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.UdpGwPort)),
 		LastError:      m.lastErr,
+		Clones:         make([]UdpGwCloneSnapshot, 0),
 	}
 	m.mu.Unlock()
 	if pinned != "" {
@@ -442,47 +572,67 @@ func (m *udpgwManager) snapshot() UdpGwSnapshot {
 			out.PinnedCloneName = c.cfg.Name
 		}
 	}
-	healthy := 0
+	verified := 0
+	candidates := 0
 	degraded := 0
 	pinnedHealthy := false
 	for _, c := range m.eng.cloneList() {
-		if c.usable(nil) {
-			healthy++
-			if c.cfg.ID == pinned {
-				pinnedHealthy = true
+		state, lastErr, verifiedAt := m.cloneHealthSnapshot(c.cfg.ID)
+		transportAvailable := c.usable(nil) || c.degradedUsable(nil)
+		if transportAvailable {
+			switch state {
+			case "healthy":
+				verified++
+				if c.cfg.ID == pinned && c.usable(nil) {
+					pinnedHealthy = true
+				}
+			case "unknown", "checking":
+				candidates++
+			case "degraded":
+				if !m.cloneRetryCoolingDown(c.cfg.ID) {
+					candidates++
+				}
+				degraded++
 			}
-		} else if c.degradedUsable(nil) {
-			degraded++
 		}
+		out.Clones = append(out.Clones, UdpGwCloneSnapshot{
+			ID: c.cfg.ID, Name: c.cfg.Name, Health: state, LastError: lastErr, VerifiedAtMs: verifiedAt,
+		})
 	}
+	out.VerifiedClones = verified
+	out.CandidateClones = candidates
 	out.PinnedHealthy = pinned != "" && pinnedHealthy
 	switch {
 	case !cfg.UdpGwEnabled:
 		out.Health = "disabled"
-	case healthy > 0 && (pinned == "" || pinnedHealthy):
+	case verified > 0 && (pinned == "" || pinnedHealthy):
 		out.Health = "healthy"
+	case candidates > 0:
+		out.Health = "checking"
 	case degraded > 0 || pinned != "" || out.LastError != "":
-		if healthy > 0 || degraded > 0 || pinned != "" {
-			out.Health = "degraded"
-		} else {
-			out.Health = "unavailable"
-		}
+		out.Health = "unavailable"
 	default:
 		out.Health = "unavailable"
 	}
 	return out
 }
 
+func (m *udpgwManager) cloneRetryCoolingDown(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Now().Before(m.cloneHealth[id].retryAfter)
+}
+
 // udpgwSend is used by the SOCKS5 UDP relay. The client address identifies the
 // SOCKS UDP association (hev uses one per flow) that owns the datagram.
-func (e *Engine) udpgwSend(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
+func (e *Engine) udpgwSend(dst *net.UDPAddr, payload []byte, client *net.UDPAddr, replyAlias net.IP) error {
 	e.mu.Lock()
 	m := e.udpgw
 	e.mu.Unlock()
 	if m == nil {
 		return errors.New("udp gateway is disabled")
 	}
-	return m.send(dst, payload, client)
+	return m.send(dst, payload, client, replyAlias)
 }
 
 type udpgwSession struct {
@@ -500,6 +650,9 @@ type udpgwSession struct {
 
 type udpgwOwner struct {
 	client   *net.UDPAddr
+	replyAlias net.IP
+	expectedAddr string
+	lastSent time.Time
 	key      string
 	lastSeen time.Time
 }
@@ -521,12 +674,15 @@ func (s *udpgwSession) start() {
 
 // conIDFor allocates a gateway connection per SOCKS UDP association and
 // destination. Expired associations are reclaimed before allocating an ID.
-func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) (uint16, error) {
+func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr, replyAlias net.IP) (uint16, error) {
 	if client == nil {
 		return 0, errors.New("udp association has no client address")
 	}
 	key := dst.String()
 	key = client.String() + "|" + key
+	if replyAlias != nil {
+		key += "|" + replyAlias.String()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -539,6 +695,8 @@ func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) (uint16, 
 	if id, ok := s.conIDs[key]; ok {
 		if owner, exists := s.owners[id]; exists {
 			owner.lastSeen = now
+			owner.expectedAddr = dst.String()
+			owner.replyAlias = append(net.IP(nil), replyAlias...)
 			s.owners[id] = owner
 			return id, nil
 		}
@@ -554,13 +712,16 @@ func (s *udpgwSession) conIDFor(dst *net.UDPAddr, client *net.UDPAddr) (uint16, 
 		}
 		cp := *client
 		s.conIDs[key] = s.next
-		s.owners[s.next] = udpgwOwner{client: &cp, key: key, lastSeen: now}
+		s.owners[s.next] = udpgwOwner{
+			client: &cp, replyAlias: append(net.IP(nil), replyAlias...),
+			expectedAddr: dst.String(), key: key, lastSeen: now,
+		}
 		return s.next, nil
 	}
 	return 0, errors.New("udp gateway connection ID space exhausted")
 }
 
-func (s *udpgwSession) ownerFor(conID uint16) *net.UDPAddr {
+func (s *udpgwSession) ownerFor(conID uint16) *udpgwOwner {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner, ok := s.owners[conID]
@@ -572,11 +733,13 @@ func (s *udpgwSession) ownerFor(conID uint16) *net.UDPAddr {
 		return nil
 	}
 	cp := *owner.client
-	return &cp
+	owner.client = &cp
+	owner.replyAlias = append(net.IP(nil), owner.replyAlias...)
+	return &owner
 }
 
-func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr) error {
-	conID, err := s.conIDFor(dst, client)
+func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte, client *net.UDPAddr, replyAlias net.IP) error {
+	conID, err := s.conIDFor(dst, client, replyAlias)
 	if err != nil {
 		return err
 	}
@@ -584,7 +747,24 @@ func (s *udpgwSession) send(dst *net.UDPAddr, payload []byte, client *net.UDPAdd
 	if err != nil {
 		return err
 	}
-	return s.writeFrame(frame)
+	sentAt := time.Now()
+	s.mu.Lock()
+	if owner, ok := s.owners[conID]; ok {
+		owner.lastSent = sentAt
+		owner.lastSeen = sentAt
+		s.owners[conID] = owner
+	}
+	s.mu.Unlock()
+	if err := s.writeFrame(frame); err != nil {
+		s.mu.Lock()
+		if owner, ok := s.owners[conID]; ok && owner.lastSent.Equal(sentAt) {
+			owner.lastSent = time.Time{}
+			s.owners[conID] = owner
+		}
+		s.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (s *udpgwSession) keepAlive() error {
@@ -602,37 +782,55 @@ func (s *udpgwSession) writeFrame(frame []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_ = s.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
-	if _, err := s.conn.Write(frame); err != nil {
-		return err
+	for len(frame) > 0 {
+		n, err := s.conn.Write(frame)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		frame = frame[n:]
 	}
 	return nil
 }
 
 func (s *udpgwSession) readLoop() {
+	var readErr error
 	defer func() {
-		s.closed.Store(true)
+		unexpected := !s.closed.Swap(true)
 		_ = s.conn.Close()
 		s.mgr.mu.Lock()
 		if s.mgr.sessions[s.cloneID] == s {
 			delete(s.mgr.sessions, s.cloneID)
 		}
 		s.mgr.mu.Unlock()
+		if unexpected && readErr != nil {
+			s.mgr.markCloneUnavailable(s.cloneID, fmt.Errorf("UDPGW protocol channel closed: %w", readErr))
+		}
 	}()
 
 	header := make([]byte, 2)
 	for {
 		if _, err := io.ReadFull(s.conn, header); err != nil {
+			readErr = err
 			return
 		}
 		n := int(binary.LittleEndian.Uint16(header))
 		if n < 3 || n > 65535 {
+			readErr = fmt.Errorf("invalid UDPGW frame length %d", n)
 			return
 		}
 		payload := make([]byte, n)
 		if _, err := io.ReadFull(s.conn, payload); err != nil {
+			readErr = err
 			return
 		}
 		flags := payload[0]
+		if flags & ^byte(udpgwFlagKeepAlive|udpgwFlagRebind|udpgwFlagDNS|udpgwFlagIPv6) != 0 {
+			readErr = fmt.Errorf("invalid UDPGW flags 0x%02x", flags)
+			return
+		}
 		if flags&udpgwFlagKeepAlive != 0 {
 			continue
 		}
@@ -643,7 +841,8 @@ func (s *udpgwSession) readLoop() {
 		var dst *net.UDPAddr
 		if flags&udpgwFlagIPv6 != 0 {
 			if len(payload) < off+18 {
-				continue
+				readErr = errors.New("truncated UDPGW IPv6 reply")
+				return
 			}
 			ip := net.IP(append([]byte(nil), payload[off:off+16]...))
 			port := int(binary.BigEndian.Uint16(payload[off+16 : off+18]))
@@ -651,15 +850,17 @@ func (s *udpgwSession) readLoop() {
 			off += 18
 		} else {
 			if len(payload) < off+6 {
-				continue
+				readErr = errors.New("truncated UDPGW IPv4 reply")
+				return
 			}
 			ip := net.IP(append([]byte(nil), payload[off:off+4]...))
 			port := int(binary.BigEndian.Uint16(payload[off+4 : off+6]))
 			dst = &net.UDPAddr{IP: ip, Port: port}
 			off += 6
 		}
-		if off > len(payload) || dst == nil {
-			continue
+		if off > len(payload) || dst == nil || dst.IP == nil || dst.Port <= 0 {
+			readErr = errors.New("invalid UDPGW reply source address")
+			return
 		}
 		data := make([]byte, len(payload)-off)
 		copy(data, payload[off:])
@@ -675,6 +876,7 @@ func (s *udpgwSession) closeWithError(err error) {
 		return
 	}
 	s.mgr.setErr(err)
+	s.mgr.markCloneUnavailable(s.cloneID, err)
 	s.mgr.eng.logs.debugf("udpgw", "session for clone %s closed: %v", s.cloneID, err)
 	_ = s.conn.Close()
 }

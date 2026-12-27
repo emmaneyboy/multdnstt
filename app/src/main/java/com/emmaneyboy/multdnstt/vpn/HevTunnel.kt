@@ -55,5 +55,8 @@ object HevTunnel {
         )
     }
 
+    fun lookupMappedDNS(ip: String): String =
+        runCatching { TProxyService.TProxyLookupMappedDNS(ip) }.getOrNull().orEmpty()
+
     fun lastError(): String? = loadError
 }

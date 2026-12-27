@@ -481,13 +481,21 @@ func writeSocksReply(w io.Writer, rep byte, ip net.IP, port int) error {
 }
 
 func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error {
-	target := net.JoinHostPort(host, strconv.Itoa(port))
-	// Refuse addresses that only existed in hev's mapped-DNS pool right away.
-	// Dialling them just holds a tunnel channel until the connect timeout, and an
-	// immediate refusal lets the app drop its stale address and look it up again.
-	if reason, stale := s.eng.config().staleMappedDNSTarget(host); stale {
+	cfg := s.eng.config()
+	originalTarget := net.JoinHostPort(host, strconv.Itoa(port))
+	routedHost, mappingErr := s.eng.resolveMappedDNSTCPHost(cfg, host)
+	if mappingErr != nil {
 		_ = writeSocksReply(conn, socksRepConnRefused, nil, 0)
-		s.logStaleMapped(target, reason)
+		s.eng.logs.warnf("socks", "refused connect to %s: %v", originalTarget, mappingErr)
+		return nil
+	}
+	host = routedHost
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	// TCP to the mapped-DNS server address itself is not an application
+	// hostname and cannot be routed through the clone.
+	if reason, stale := cfg.staleMappedDNSTarget(host); stale {
+		_ = writeSocksReply(conn, socksRepConnRefused, nil, 0)
+		s.logStaleMapped(originalTarget, reason)
 		return nil
 	}
 	// Negotiation is already done; the dial may legitimately take longer than
@@ -503,7 +511,7 @@ func (s *socksServer) handleConnect(conn net.Conn, host string, port int) error 
 	upstream, _, err := s.eng.dialViaAny(ctx, target)
 	if err != nil {
 		_ = writeSocksReply(conn, socksRepHostUnreach, nil, 0)
-		s.eng.logs.warnf("socks", "connect %s failed: %v", target, err)
+		s.eng.logs.warnf("socks", "connect %s failed: %v", originalTarget, err)
 		return nil
 	}
 	defer upstream.Close()
@@ -586,8 +594,10 @@ func (s *socksServer) handleUDPPacket(packet []byte, client *net.UDPAddr) {
 		return
 	}
 	cfg := s.eng.config()
-	if parsed.ip != nil && mappedDNSPoolContains(cfg, parsed.ip) {
-		s.eng.logs.debugf("socks", "udp to synthetic mapped-dns address %s dropped: hev did not provide the hostname", parsed.ip)
+	var replyAlias net.IP
+	parsed, replyAlias, err = s.eng.resolveMappedUDPDestination(cfg, parsed)
+	if err != nil {
+		s.eng.logs.warnf("socks", "udp destination rejected: %v", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
@@ -600,12 +610,27 @@ func (s *socksServer) handleUDPPacket(packet []byte, client *net.UDPAddr) {
 		return
 	}
 	if mappedDNSPoolContains(cfg, dst.IP) {
-		s.eng.logs.debugf("socks", "udp hostname %s resolved to synthetic mapped-dns address %s", parsed.host, dst.IP)
+		s.eng.logs.warnf("socks", "udp hostname %s resolved to synthetic mapped-dns address %s; refusing recursive synthetic routing", parsed.host, dst.IP)
 		return
 	}
-	if err := s.eng.udpgwSend(dst, parsed.payload, client); err != nil {
+	if err := s.eng.udpgwSend(dst, parsed.payload, client, replyAlias); err != nil {
 		s.eng.logs.debugf("socks", "udp %s failed: %v", dst.String(), err)
 	}
+}
+
+func (e *Engine) resolveMappedUDPDestination(cfg Config, parsed socksUDPDatagram) (socksUDPDatagram, net.IP, error) {
+	if parsed.ip == nil || !mappedDNSPoolContains(cfg, parsed.ip) {
+		return parsed, nil, nil
+	}
+	host, ok := e.mappedDNSHost(parsed.ip)
+	if !ok {
+		e.noteMappedDNSMiss(parsed.ip)
+		return parsed, nil, fmt.Errorf("%w for %s", errMappedDNSMetadataUnavailable, parsed.ip)
+	}
+	alias := append(net.IP(nil), parsed.ip.To4()...)
+	parsed.host = host
+	parsed.ip = nil
+	return parsed, alias, nil
 }
 
 func resolveUDPDestination(

@@ -24,6 +24,9 @@ type CloneSnapshot struct {
 	Score           int64   `json:"score"`
 	ResolverState   string  `json:"resolverState"`
 	ResolverScore   int64   `json:"resolverScore"`
+	UdpGwHealth     string  `json:"udpgwHealth"`
+	UdpGwLastError  string  `json:"udpgwLastError"`
+	UdpGwVerifiedAtMs int64 `json:"udpgwVerifiedAtMs"`
 	LastError       string  `json:"lastError"`
 	UptimeMs        int64   `json:"uptimeMs"`
 }
@@ -62,6 +65,19 @@ type UdpGwSnapshot struct {
 	ActiveSessions  int    `json:"activeSessions"`
 	LocalAddr       string `json:"localAddr"`
 	LastError       string `json:"lastError"`
+	VerifiedClones  int    `json:"verifiedClones"`
+	CandidateClones int    `json:"candidateClones"`
+	Clones          []UdpGwCloneSnapshot `json:"clones"`
+}
+
+// UdpGwCloneSnapshot reports UDP gateway capability separately from tunnel
+// health. Verification is based only on an actual matching UDP reply.
+type UdpGwCloneSnapshot struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Health         string `json:"health"`
+	LastError      string `json:"lastError"`
+	VerifiedAtMs   int64  `json:"verifiedAtMs"`
 }
 
 // ShareSnapshot reports the live Hotshare listener state without secrets.
@@ -92,6 +108,8 @@ type Snapshot struct {
 	RxBps        float64            `json:"rxBps"`
 	ActiveConns  int64              `json:"activeConns"`
 	TotalConns   int64              `json:"totalConns"`
+	MappedDnsMetadataMisses int64    `json:"mappedDnsMetadataMisses"`
+	MappedDnsLastError      string  `json:"mappedDnsLastError"`
 	UdpGw        UdpGwSnapshot      `json:"udpgw"`
 	Share        ShareSnapshot      `json:"share"`
 	Resolvers    []ResolverSnapshot `json:"resolvers"`

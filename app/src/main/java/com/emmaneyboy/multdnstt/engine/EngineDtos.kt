@@ -116,6 +116,9 @@ data class CloneSnapshot(
     val score: Long = 0,
     val resolverState: String = "",
     val resolverScore: Long = 0,
+    val udpgwHealth: String = "unknown",
+    val udpgwLastError: String = "",
+    val udpgwVerifiedAtMs: Long = 0,
     val lastError: String = "",
     val uptimeMs: Long = 0,
 ) {
@@ -156,6 +159,18 @@ data class UdpGwSnapshot(
     val activeSessions: Int = 0,
     val localAddr: String = "",
     val lastError: String = "",
+    val verifiedClones: Int = 0,
+    val candidateClones: Int = 0,
+    val clones: List<UdpGwCloneSnapshot> = emptyList(),
+)
+
+@Serializable
+data class UdpGwCloneSnapshot(
+    val id: String = "",
+    val name: String = "",
+    val health: String = "unknown",
+    val lastError: String = "",
+    val verifiedAtMs: Long = 0,
 )
 
 @Serializable
@@ -206,6 +221,8 @@ data class EngineSnapshot(
     val rxBps: Double = 0.0,
     val activeConns: Long = 0,
     val totalConns: Long = 0,
+    val mappedDnsMetadataMisses: Long = 0,
+    val mappedDnsLastError: String = "",
     val udpgw: UdpGwSnapshot = UdpGwSnapshot(),
     val share: ShareSnapshot = ShareSnapshot(),
     val resolvers: List<ResolverSnapshot> = emptyList(),

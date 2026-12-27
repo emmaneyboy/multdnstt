@@ -341,6 +341,15 @@ func classifyClones(clones []*clone, exclude map[string]bool) balancerPools {
 func (e *Engine) pickClone(exclude map[string]bool) *clone {
 	e.mu.Lock()
 	clones := e.cloneSliceLocked()
+	e.mu.Unlock()
+	return e.pickCloneFrom(clones, exclude)
+}
+
+// pickCloneFrom uses the configured strategy over a caller-filtered clone
+// pool. UDP uses this to exclude transports that have not demonstrated a
+// working UDPGW path without changing ordinary TCP selection.
+func (e *Engine) pickCloneFrom(clones []*clone, exclude map[string]bool) *clone {
+	e.mu.Lock()
 	strategy := e.cfg.Strategy
 	profile := e.cfg.BalancerProfile
 	capacityAware := e.cfg.CapacityAwareBalancing

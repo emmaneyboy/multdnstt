@@ -204,6 +204,20 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        snapshot.clones.firstOrNull { it.id == result.id }?.let { clone ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StateChip(clone.udpgwHealth)
+                                Spacer(Modifier.width(8.dp))
+                                Text("UDPGW capability", style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (clone.udpgwLastError.isNotBlank()) {
+                                Text(
+                                    clone.udpgwLastError,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                         if (result.lastError.isNotBlank() && result.lastError != result.error) {
                             Text(
                                 result.lastError,
@@ -308,26 +322,53 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                 KeyValueRow("Pinned healthy", if (udpgw.pinnedHealthy) "yes" else "no")
                 KeyValueRow("Datagrams", formatCount(udpgw.datagrams))
                 KeyValueRow("Failovers", formatCount(udpgw.failovers))
+                KeyValueRow("Verified clones", udpgw.verifiedClones.toString())
+                KeyValueRow("Awaiting real UDP reply", udpgw.candidateClones.toString())
                 KeyValueRow("Active sessions", udpgw.activeSessions.toString())
+                KeyValueRow("Mapped-DNS metadata misses", formatCount(snapshot.mappedDnsMetadataMisses))
                 KeyValueRow("Local bridge", udpgw.localAddr.ifBlank { "127.0.0.1:7300" })
+                if (snapshot.mappedDnsLastError.isNotBlank()) {
+                    Text(
+                        snapshot.mappedDnsLastError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 if (udpgw.lastError.isNotBlank()) {
                     Text(udpgw.lastError, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
+                udpgw.clones.forEach { clone ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StateChip(clone.health)
+                        Spacer(Modifier.width(8.dp))
+                        Text(clone.name, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        if (clone.verifiedAtMs > 0) Text("verified", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (clone.lastError.isNotBlank()) {
+                        Text(clone.lastError, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 when (udpgw.health) {
                     "degraded" -> Text(
-                        "UDP is degraded: DNS (when mapped DNS is off), QUIC and games may be slower until UDP re-pins to a healthy clone.",
+                        "UDP is degraded: QUIC, HTTP/3, games and ordinary DNS may fail until a clone's UDP gateway recovers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
 
                     "unavailable" -> Text(
-                        "UDP is unavailable right now: QUIC/games and non-mapped DNS may fail while TCP keeps working.",
+                        "UDP is unavailable: QUIC, HTTP/3, games and ordinary DNS may fail while TCP can keep working.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+
+                    "checking" -> Text(
+                        "UDP gateway capability is checked using actual application UDP replies; no unsolicited Internet probe is sent.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Text(
-                    "UDP is pinned to one healthy clone at a time and re-pins immediately when that clone degrades. The local bridge remains loopback-only.",
+                    "A clone is verified only after a matching badvpn UDPGW reply. UDP errors affect UDP selection only and do not degrade TCP clone health. The local bridge remains loopback-only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -30,6 +30,7 @@ func NewEngine(configJSON string) (*Engine, error)
 func Version() string
 
 func (e *Engine) SetProtector(p SocketProtector)   // VpnService.protect(fd)
+func (e *Engine) SetMappedDNSResolver(r MappedDNSResolver)
 func (e *Engine) Start() error
 func (e *Engine) Stop() error
 func (e *Engine) Close() error
@@ -125,9 +126,12 @@ faster-fading failure penalties) and `unstable` (heavier, longer-lasting).
 The last decision (candidate counts, pick reason, skipped clones and why) is
 reported in the snapshot under `balancer`.
 
-TCP connect attempts up to three distinct clones before failing. UDP uses a
+TCP connect attempts up to three distinct clones before failing. UDP uses its
+own capability-aware selection and health state, independent of TCP clone
+health. A clone is verified only after a real request receives a recent reply
+from its exact destination; no arbitrary Internet probe is sent. UDP uses a
 dedicated sticky pin (`udpgwManager.pinned`) and re-pins when the pin is not
-healthy.
+healthy. QUIC/HTTP3 uses this same UDP path.
 
 ## SOCKS5
 
@@ -141,16 +145,22 @@ healthy.
   replies are demultiplexed by the `conid` echoed by udpgw and returned only to
   the SOCKS client that owns that flow (never to "the last client").
 * With mapped DNS enabled, hev answers A queries locally and passes hostnames to
-  the SOCKS layer. TCP hostnames are resolved remotely by SSH `direct-tcpip`;
-  UDP hostnames are resolved by Go's protected system resolver, then forwarded
-  by IP through udpgw with the original UDP port and payload. The resolver
-  sockets are protected by `VpnService.protect(fd)` so they do not re-enter the
-  TUN. Synthetic pool IPs that reach SOCKS without their hostname are rejected:
-  the hostname-to-synthetic-IP table belongs to hev, not the Go core.
+  the SOCKS layer. The bundled JNI bridge exposes an exact-IP lookup into hev's
+  live mapping table; Go uses it for TCP CONNECT targets and UDP destinations
+  that arrive as synthetic pool addresses. TCP hostnames are resolved remotely
+  by SSH `direct-tcpip`; UDP hostnames are resolved by Go's protected system
+  resolver, then forwarded by IP through udpgw with the original UDP port and
+  payload. The resolver sockets are protected by `VpnService.protect(fd)` so
+  they do not re-enter the TUN. If the exact synthetic IP has no live hostname
+  metadata, the request is rejected and counted rather than guessed or resolved
+  as that synthetic IP. Replies to mapped UDP destinations retain the synthetic
+  source IP expected by the application.
 * Go adds no hostname-to-IP cache for UDP; each hostname is resolved before
-  forwarding. hev's mapped-DNS cache and expiration policy are implemented in
-  the external `hev-socks5-tunnel` native library, whose source is not included
-  here.
+  forwarding. hev remains responsible for allocating and expiring its mapping
+  table. CI fetches the pinned hev source, applies
+  `native/patch_hev_mapped_dns.py`, and builds the patched JNI library; the
+  workflows intentionally fail rather than package an incompatible prebuilt
+  library.
 * Byte counters are attached to the clone carrying the stream
   (`countingConn`), so per-clone TX/RX is exact for proxied traffic.
 

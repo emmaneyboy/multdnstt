@@ -108,6 +108,8 @@ jobs:
             rm -rf "$RUNNER_TEMP/hev" "$RUNNER_TEMP/hev-build"
             git clone --recursive --branch "${HEV_VERSION}" \
               https://github.com/heiher/hev-socks5-tunnel "$RUNNER_TEMP/hev" || return 1
+            python3 "$GITHUB_WORKSPACE/native/patch_hev_mapped_dns.py" \
+              "$RUNNER_TEMP/hev" || return 1
             mkdir -p "$RUNNER_TEMP/hev-build" || return 1
             cp -a "$RUNNER_TEMP/hev" "$RUNNER_TEMP/hev-build/jni" || return 1
             (
@@ -126,20 +128,11 @@ jobs:
             return 0
           }
 
-          download_prebuilt() {
-            BASE="https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_VERSION}"
-            for ABI in $ANDROID_ABIS; do
-              curl -fsSL --retry 3 --retry-delay 2 \
-                -o "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so" \
-                "$BASE/hev-socks5-tunnel-android-$ABI" || return 1
-            done
-          }
-
           if ( build_from_source ); then
-            echo "Built hev-socks5-tunnel ${HEV_VERSION} from source (android-${ANDROID_API}, all ABIs, JNI enabled)."
+            echo "Built patched hev-socks5-tunnel ${HEV_VERSION} from source (android-${ANDROID_API}, all ABIs, JNI enabled)."
           else
-            echo "Source build failed; falling back to official prebuilt natives for all ABIs."
-            download_prebuilt
+            echo "Patched hev-socks5-tunnel source build failed; refusing incompatible prebuilt natives."
+            exit 1
           fi
 
           for ABI in $ANDROID_ABIS; do

@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -62,7 +64,7 @@ func TestUDPGWConnectionIDsKeepUDPAssociationsIndependent(t *testing.T) {
 	}
 	var ids [2]uint16
 	for i, client := range clients {
-		id, err := s.conIDFor(dst, client)
+		id, err := s.conIDFor(dst, client, nil)
 		if err != nil {
 			t.Fatalf("conIDFor: %v", err)
 		}
@@ -72,12 +74,12 @@ func TestUDPGWConnectionIDsKeepUDPAssociationsIndependent(t *testing.T) {
 		t.Fatalf("independent UDP associations share connection ID %d", ids[0])
 	}
 	for i, id := range ids {
-		if got := s.ownerFor(id); got == nil || got.String() != clients[i].String() {
+		if got := s.ownerFor(id); got == nil || got.client.String() != clients[i].String() {
 			t.Fatalf("owner for ID %d = %v, want %s", id, got, clients[i])
 		}
 	}
 	if got := s.ownerFor(0xffff); got != nil {
-		t.Fatalf("unknown connection ID fell back to owner %s", got)
+		t.Fatalf("unknown connection ID fell back to owner %s", got.client)
 	}
 }
 
@@ -88,7 +90,7 @@ func TestUDPGWConnectionIDExpiresAndCanBeReused(t *testing.T) {
 	}
 	dst := &net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}
 	client := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 10001}
-	id, err := s.conIDFor(dst, client)
+	id, err := s.conIDFor(dst, client, nil)
 	if err != nil {
 		t.Fatalf("conIDFor: %v", err)
 	}
@@ -98,9 +100,9 @@ func TestUDPGWConnectionIDExpiresAndCanBeReused(t *testing.T) {
 	s.owners[id] = owner
 	s.mu.Unlock()
 	if got := s.ownerFor(id); got != nil {
-		t.Fatalf("expired connection ID still has owner %s", got)
+		t.Fatalf("expired connection ID still has owner %s", got.client)
 	}
-	newID, err := s.conIDFor(dst, client)
+	newID, err := s.conIDFor(dst, client, nil)
 	if err != nil {
 		t.Fatalf("conIDFor after expiration: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestUDPGWConnectionIDsAreUniqueConcurrently(t *testing.T) {
 		go func(port int) {
 			defer wg.Done()
 			client := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 10000 + port}
-			id, err := s.conIDFor(&net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, client)
+			id, err := s.conIDFor(&net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, client, nil)
 			if err != nil {
 				t.Errorf("conIDFor: %v", err)
 				return
@@ -141,6 +143,61 @@ func TestUDPGWConnectionIDsAreUniqueConcurrently(t *testing.T) {
 	}
 	if len(seen) != count {
 		t.Fatalf("allocated %d unique IDs, want %d", len(seen), count)
+	}
+}
+
+func TestUDPGWCapabilityRequiresRecentMatchingReply(t *testing.T) {
+	eng := &Engine{clones: make(map[string]*clone), logs: newLogRing(8, "debug")}
+	mgr := &udpgwManager{
+		eng:         eng,
+		cloneHealth: map[string]udpgwCloneHealth{"clone": {state: "checking"}},
+	}
+	owner := &udpgwOwner{
+		client:       &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 10001},
+		expectedAddr: "203.0.113.8:443",
+		lastSent:     time.Now(),
+	}
+
+	mgr.handleReply("clone", &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: 443}, []byte("spoof"), owner)
+	if state, _, _ := mgr.cloneHealthSnapshot("clone"); state != "checking" {
+		t.Fatalf("state after mismatched source = %q, want checking", state)
+	}
+	staleOwner := *owner
+	staleOwner.lastSent = time.Now().Add(-udpgwAssociationIdleTimeout - time.Second)
+	mgr.handleReply("clone", &net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, []byte("stale"), &staleOwner)
+	if state, _, _ := mgr.cloneHealthSnapshot("clone"); state != "checking" {
+		t.Fatalf("state after stale reply = %q, want checking", state)
+	}
+
+	mgr.handleReply("clone", &net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, []byte("reply"), owner)
+	if state, _, verifiedAt := mgr.cloneHealthSnapshot("clone"); state != "healthy" || verifiedAt == 0 {
+		t.Fatalf("state after matching reply = %q (verified at %d), want healthy and verified", state, verifiedAt)
+	}
+}
+
+func TestUDPGWSelectionDoesNotRemoveUnverifiedClonesFromTCP(t *testing.T) {
+	eng := &Engine{cfg: Config{Strategy: StrategyRoundRobin}, clones: make(map[string]*clone), order: []string{"verified", "unknown"}}
+	for _, id := range eng.order {
+		eng.clones[id] = &clone{
+			engine: eng,
+			cfg:    CloneConfig{ID: id, Name: id, Enabled: true, Weight: 1},
+			state:  StateHealthy,
+			sess:   &cloneSession{},
+		}
+	}
+	mgr := &udpgwManager{
+		eng: eng,
+		cloneHealth: map[string]udpgwCloneHealth{
+			"verified": {state: "healthy"},
+			"unknown":  {state: "unknown"},
+		},
+	}
+	candidates := mgr.udpCandidates(nil, true)
+	if len(candidates) != 1 || candidates[0].cfg.ID != "verified" {
+		t.Fatalf("verified UDP candidates = %v, want only verified clone", candidates)
+	}
+	if got := eng.pickClone(nil); got == nil {
+		t.Fatal("unverified UDP capability incorrectly removed clones from ordinary TCP balancing")
 	}
 }
 
@@ -181,6 +238,56 @@ func TestSOCKSUDPResponseReturnsToOwningClient(t *testing.T) {
 	}
 }
 
+func TestUDPGWReplyUsesMappedDNSAlias(t *testing.T) {
+	relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen relay: %v", err)
+	}
+	defer relay.Close()
+	clientSocket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen client: %v", err)
+	}
+	defer clientSocket.Close()
+
+	eng := &Engine{
+		clones: make(map[string]*clone),
+		socks:  &socksServer{udpConn: relay},
+		logs:   newLogRing(8, "debug"),
+	}
+	mgr := newUDPGWManager(eng)
+	payload := []byte{0x01, 0x02, 0x03}
+	owner := &udpgwOwner{
+		client:       clientSocket.LocalAddr().(*net.UDPAddr),
+		expectedAddr: "203.0.113.8:443",
+		replyAlias:   net.ParseIP("100.64.0.9").To4(),
+		lastSent:     time.Now(),
+	}
+	mgr.handleReply("clone", &net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, payload, owner)
+
+	if err := clientSocket.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 128)
+	n, _, err := clientSocket.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("read returned datagram: %v", err)
+	}
+	reply, err := parseSocksUDPDatagram(buf[:n])
+	if err != nil {
+		t.Fatalf("parse returned datagram: %v", err)
+	}
+	if reply.ip.String() != "100.64.0.9" || reply.port != 443 {
+		t.Fatalf("reply source = %s:%d, want 100.64.0.9:443", reply.ip, reply.port)
+	}
+	if !bytes.Equal(reply.payload, payload) {
+		t.Fatalf("reply payload = %x, want %x", reply.payload, payload)
+	}
+	if state, _, verifiedAt := mgr.cloneHealthSnapshot("clone"); state != "healthy" || verifiedAt == 0 {
+		t.Fatalf("state after alias reply = %q (verified at %d), want healthy and verified", state, verifiedAt)
+	}
+}
+
 func TestUDPGWReadReplyUsesConnectionIDOwner(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	defer serverConn.Close()
@@ -205,26 +312,36 @@ func TestUDPGWReadReplyUsesConnectionIDOwner(t *testing.T) {
 	mgr := newUDPGWManager(eng)
 	s := newUDPGWSession(mgr, &clone{cfg: CloneConfig{ID: "clone"}}, clientConn)
 	clientAddr := clientSocket.LocalAddr().(*net.UDPAddr)
-	id, err := s.conIDFor(&net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}, clientAddr)
-	if err != nil {
-		t.Fatalf("conIDFor: %v", err)
-	}
 	s.start()
-	payload := []byte{0x01, 0x02, 0x03}
-	frame, err := encodeUDPGWFrame(
-		&net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443},
-		payload,
-		id,
-		0,
-	)
-	if err != nil {
-		t.Fatalf("encode reply: %v", err)
-	}
-	writeDone := make(chan error, 1)
+	dst := &net.UDPAddr{IP: net.ParseIP("203.0.113.8"), Port: 443}
+	requestPayload := []byte{0xc0, 0x01, 0x02}
+	responsePayload := []byte{0x01, 0x02, 0x03}
+	serverDone := make(chan error, 1)
 	go func() {
-		_, err := serverConn.Write(frame)
-		writeDone <- err
+		header := make([]byte, 2)
+		if _, err := io.ReadFull(serverConn, header); err != nil {
+			serverDone <- err
+			return
+		}
+		frame := make([]byte, int(binary.LittleEndian.Uint16(header)))
+		if _, err := io.ReadFull(serverConn, frame); err != nil {
+			serverDone <- err
+			return
+		}
+		if len(frame) < 3 {
+			serverDone <- errors.New("short UDPGW request frame")
+			return
+		}
+		conID := binary.LittleEndian.Uint16(frame[1:3])
+		reply, err := encodeUDPGWFrame(dst, responsePayload, conID, 0)
+		if err == nil {
+			_, err = serverConn.Write(reply)
+		}
+		serverDone <- err
 	}()
+	if err := s.send(dst, requestPayload, clientAddr, nil); err != nil {
+		t.Fatalf("send UDPGW request: %v", err)
+	}
 
 	if err := clientSocket.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
@@ -234,8 +351,8 @@ func TestUDPGWReadReplyUsesConnectionIDOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read returned datagram: %v", err)
 	}
-	if err := <-writeDone; err != nil {
-		t.Fatalf("write udpgw reply: %v", err)
+	if err := <-serverDone; err != nil {
+		t.Fatalf("mock UDPGW exchange: %v", err)
 	}
 	reply, err := parseSocksUDPDatagram(buf[:n])
 	if err != nil {
@@ -244,7 +361,7 @@ func TestUDPGWReadReplyUsesConnectionIDOwner(t *testing.T) {
 	if reply.ip.String() != "203.0.113.8" || reply.port != 443 {
 		t.Fatalf("reply source = %s:%d, want 203.0.113.8:443", reply.ip, reply.port)
 	}
-	if !bytes.Equal(reply.payload, payload) {
-		t.Fatalf("reply payload = %x, want %x", reply.payload, payload)
+	if !bytes.Equal(reply.payload, responsePayload) {
+		t.Fatalf("reply payload = %x, want %x", reply.payload, responsePayload)
 	}
 }
