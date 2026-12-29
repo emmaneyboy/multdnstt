@@ -42,6 +42,8 @@ type udpgwManager struct {
 	opening   map[string]*udpgwSessionOpen
 	cloneHealth map[string]udpgwCloneHealth
 	closed    bool
+	nextProbe  map[string]time.Time
+	probeFails map[string]int
 	pinned    string
 	datagrams int64
 	failovers int64
@@ -97,6 +99,9 @@ func (m *udpgwManager) start(parent context.Context) {
 
 	m.wg.Add(1)
 	go m.maintenanceLoop()
+
+	m.wg.Add(1)
+	go m.probeLoop()
 }
 
 func (m *udpgwManager) close() {
@@ -209,6 +214,9 @@ func (m *udpgwManager) maintenanceLoop() {
 					m.eng.logs.warnf("udpgw", "pinned clone is unhealthy; re-pinning UDP")
 					m.pick(nil)
 				}
+			} else if len(m.udpCandidates(nil, true)) > 0 {
+				// A probe verified a path: show a pin without waiting for traffic.
+				m.pick(nil)
 			}
 
 			m.mu.Lock()
@@ -368,7 +376,6 @@ func (m *udpgwManager) session(c *clone) (*udpgwSession, error) {
 		m.mu.Unlock()
 		return nil, err
 	}
-	c.markTraffic()
 	s := newUDPGWSession(m, c, conn)
 	m.mu.Lock()
 	if m.closed {
@@ -450,10 +457,15 @@ func (m *udpgwManager) handleReply(cloneID string, src *net.UDPAddr, payload []b
 		src = &net.UDPAddr{IP: append(net.IP(nil), owner.replyAlias...), Port: src.Port}
 	}
 	if c := m.eng.cloneByID(cloneID); c != nil {
-		c.rxBytes.Add(int64(len(payload)))
-		c.touchTraffic()
+		if !owner.probe {
+			c.rxBytes.Add(int64(len(payload)))
+			c.markTraffic()
+		}
 	}
 	m.markCloneVerified(cloneID)
+	if owner.probe {
+		return
+	}
 	m.eng.deliverUDP(src, payload, owner.client)
 }
 
@@ -504,6 +516,10 @@ func (m *udpgwManager) onCloneDown(id string) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	delete(m.sessions, id)
+	// A reconnected clone must be verified again, not inherit the old result.
+	delete(m.cloneHealth, id)
+	delete(m.probeFails, id)
+	delete(m.nextProbe, id)
 	if m.pinned == id {
 		m.pinned = ""
 	}
@@ -655,6 +671,7 @@ type udpgwOwner struct {
 	lastSent time.Time
 	key      string
 	lastSeen time.Time
+	probe    bool
 }
 
 func newUDPGWSession(m *udpgwManager, c *clone, conn net.Conn) *udpgwSession {

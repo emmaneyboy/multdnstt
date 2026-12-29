@@ -365,3 +365,38 @@ func TestUDPGWReadReplyUsesConnectionIDOwner(t *testing.T) {
 		t.Fatalf("reply payload = %x, want %x", reply.payload, responsePayload)
 	}
 }
+
+func TestUDPGWProbeFailuresDegradeStaleHealthyClone(t *testing.T) {
+	eng := &Engine{clones: make(map[string]*clone), logs: newLogRing(8, "debug")}
+	a, b := net.Pipe()
+	defer b.Close()
+	s := &udpgwSession{conn: a, cloneID: "clone"}
+	mgr := &udpgwManager{
+		eng:         eng,
+		pinned:      "clone",
+		sessions:    map[string]*udpgwSession{"clone": s},
+		cloneHealth: map[string]udpgwCloneHealth{"clone": {state: "healthy"}},
+	}
+
+	mgr.finishProbe("clone", s, false)
+	if state, _, _ := mgr.cloneHealthSnapshot("clone"); state != "healthy" {
+		t.Fatalf("state after one lost probe = %q, want healthy", state)
+	}
+	mgr.finishProbe("clone", s, false)
+	if state, _, _ := mgr.cloneHealthSnapshot("clone"); state != "degraded" {
+		t.Fatalf("state after two lost probes = %q, want degraded", state)
+	}
+	if mgr.pinned != "" {
+		t.Fatalf("pinned = %q, want unpinned", mgr.pinned)
+	}
+}
+
+func TestUDPGWCloneDownClearsVerification(t *testing.T) {
+	mgr := &udpgwManager{
+		cloneHealth: map[string]udpgwCloneHealth{"clone": {state: "healthy", verifiedAt: time.Now()}},
+	}
+	mgr.onCloneDown("clone")
+	if state, _, verifiedAt := mgr.cloneHealthSnapshot("clone"); state != "unknown" || verifiedAt != 0 {
+		t.Fatalf("state after clone down = %q (%d), want unknown", state, verifiedAt)
+	}
+}
